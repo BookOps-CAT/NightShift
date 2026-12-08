@@ -98,23 +98,6 @@ class TestTasks:
         assert "Updating 1 resources status to 'bot_enhanced'." in caplog.text
         assert "Enhancement and serialization of NYP ebook complete." in caplog.text
 
-    def test_all_resources_export_enhanced_bibs_no_new_file(
-        self, caplog, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch
-    ):
-        def mock_manipulate_bibs(*args, **kwargs):
-            return (None, [])
-
-        monkeypatch.setattr(
-            Tasks, "_manipulate_and_serialize_bibs", mock_manipulate_bibs
-        )
-
-        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.all_resources_export_enhanced_bibs()
-        assert "No source file to output to SFTP." in caplog.text
-        assert (
-            "Enhancement and serialization of NYP ebooks complete." not in caplog.text
-        )
-
     def test_all_resources_export_enhanced_bibs_enhancement_failed(
         self, caplog, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch
     ):
@@ -125,7 +108,10 @@ class TestTasks:
 
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
         tasks.all_resources_export_enhanced_bibs()
-        assert "Enhancing NYP Sierra bib # b11111111a." in caplog.text
+        assert (
+            "Enhanced and serialized 0 and skipped 1 NYP ebook record(s)."
+            in caplog.text
+        )
         assert "NYP b11111111a has been output to 'temp.mrc'." not in caplog.text
         assert "NYP b11111111a enhancement incomplete. Skipping." in caplog.text
 

@@ -192,14 +192,13 @@ class Tasks:
                                             instances to be processed
 
         """
-        temp_file, enhanced_resources = self._manipulate_and_serialize_bibs(
+        temp_file, enhanced_resources, skipped = self._manipulate_and_serialize_bibs(
             resource_category, resources
         )
-        if not temp_file:
-            logger.info("No source file to output to SFTP.")
-            return
-        remote_file = self._transfer_to_drive(resource_category, temp_file)
-        self._update_status_to_upgraded(remote_file, enhanced_resources)
+        if temp_file:
+            remote_file = self._transfer_to_drive(resource_category, temp_file)
+            self._update_status_enhanced_records(remote_file, enhanced_resources)
+        self._update_status_skipped_records(skipped)
 
     def _enhance_single_bib(self, resource: Resource, out_fh: str) -> bool:
         """Enhance a single resource and write to file, or reset match on failure."""
@@ -214,14 +213,6 @@ class Tasks:
             )
             return True
 
-        with self.db_provider.session_scope() as session:
-            update_resource(
-                session,
-                resource.sierraId,
-                resource.libraryId,
-                oclcMatchNumber=None,
-                fullBib=None,
-            )
         logger.warning(
             f"{self.library} b{resource.sierraId}a enhancement incomplete. Skipping."
         )
@@ -293,7 +284,7 @@ class Tasks:
         resource_category: str,
         resources: list[Resource],
         out_fh: str = "temp.mrc",
-    ) -> tuple[str | None, list[Resource]]:
+    ) -> tuple[str | None, list[Resource], list[Resource]]:
         """Merge Sierra records with WorldCat records and serialize them to MARC.
 
         Args:
@@ -303,22 +294,27 @@ class Tasks:
             out_fh:                         path of the file where records are saved
 
         Returns:
-            tuple (output file, list of enhanced resources)
+            tuple (output file, list of enhanced resources, list of skipped resources)
 
         """
         Path(out_fh).unlink(missing_ok=True)
 
-        enhanced = [i for i in resources if self._enhance_single_bib(i, out_fh)]
-        skipped_count = len(resources) - len(enhanced)
+        enhanced = []
+        skipped = []
+        for bib in resources:
+            if self._enhance_single_bib(bib, out_fh):
+                enhanced.append(bib)
+            else:
+                skipped.append(bib)
 
         logger.info(
             f"Enhanced and serialized {len(enhanced)} and skipped "
-            f"{skipped_count} {self.library} {resource_category} record(s)."
+            f"{len(skipped)} {self.library} {resource_category} record(s)."
         )
 
         if len(enhanced) > 0:
-            return (out_fh, enhanced)
-        return (None, enhanced)
+            return (out_fh, enhanced, skipped)
+        return (None, enhanced, skipped)
 
     def _transfer_to_drive(self, resource_category: str, src_file: str) -> str:
         """Transfer local temporary MARC21 file to network drive.
@@ -344,7 +340,7 @@ class Tasks:
         with Drive(*creds) as drive:
             return drive.output_file(src_file, remote_file_name_base)
 
-    def _update_status_to_upgraded(
+    def _update_status_enhanced_records(
         self, out_file_handle: str, resources: list[Resource]
     ) -> None:
         """Upgrade status to "bot_enhanced" for given resources and record file id.
@@ -372,6 +368,48 @@ class Tasks:
                     enhanceTimestamp=datetime.now(UTC),
                 )
                 add_event(session, resource, status="bot_enhanced")
+
+    def _update_status_skipped_records(self, skipped_resources: list[Resource]) -> None:
+        """Upgrade status and remove full bib for skipped records."""
+        with self.db_provider.session_scope() as session:
+            for resource in skipped_resources:
+                update_resource(
+                    session,
+                    resource.sierraId,
+                    resource.libraryId,
+                    oclcMatchNumber=None,
+                    fullBib=None,
+                )
+
+    def all_resources_download_full_bibs(self) -> None:
+        """Perform download of full records for matched resources."""
+        with self.db_provider.session_scope() as session:
+            resources = retrieve_open_matched_resources_without_full_bib(
+                session, self.libraryId
+            )
+        if resources:
+            matches = self._get_worldcat_full_bibs(resources)
+            for resource, response in matches:
+                self._add_full_bib_result_to_db(resource, response)
+            logger.info(
+                f"Downloading {len(resources)} {self.library} "
+                "full records from WorldCat completed."
+            )
+
+    def all_resources_export_enhanced_bibs(self) -> None:
+        """Serialize as MARC21 and output to a file of enhanced bibs."""
+        for res_category, res_cat_data in self.res_cat.items():
+            with self.db_provider.session_scope() as session:
+                resources = retrieve_open_matched_resources_with_full_bib(
+                    session, self.libraryId, res_cat_data.nid
+                )
+            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
+            if resources:
+                self._enhance_and_output_bibs(res_category, resources)
+                logger.info(
+                    f"Enhancement and serialization of {self.library} {res_category} "
+                    "complete."
+                )
 
     def new_resources_add_to_db(self) -> None:
         """Import resources from newly added SFTP files to the database."""
@@ -424,36 +462,6 @@ class Tasks:
                 f"Obtaining WorldCat matches for {len(resources)} "
                 f"{self.library} {res_category} older resources completed."
             )
-
-    def all_resources_download_full_bibs(self) -> None:
-        """Perform download of full records for matched resources."""
-        with self.db_provider.session_scope() as session:
-            resources = retrieve_open_matched_resources_without_full_bib(
-                session, self.libraryId
-            )
-        if resources:
-            matches = self._get_worldcat_full_bibs(resources)
-            for resource, response in matches:
-                self._add_full_bib_result_to_db(resource, response)
-            logger.info(
-                f"Downloading {len(resources)} {self.library} "
-                "full records from WorldCat completed."
-            )
-
-    def all_resources_export_enhanced_bibs(self) -> None:
-        """Serialize as MARC21 and output to a file of enhanced bibs."""
-        for res_category, res_cat_data in self.res_cat.items():
-            with self.db_provider.session_scope() as session:
-                resources = retrieve_open_matched_resources_with_full_bib(
-                    session, self.libraryId, res_cat_data.nid
-                )
-            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
-            if resources:
-                self._enhance_and_output_bibs(res_category, resources)
-                logger.info(
-                    f"Enhancement and serialization of {self.library} {res_category} "
-                    "complete."
-                )
 
 
 class MaintenanceTasks:
