@@ -15,7 +15,7 @@ def test_config_local_env_variables(mock_envar_yaml):
     assert os.environ["POSTGRES_DB"] == "nightshift_test"
 
 
-def test_configure_database_local_success(mock_init_db, caplog):
+def test_configure_database_local_success(mock_init_db, mock_envar_yaml, caplog):
     configure_database(env="local")
     assert "NightShift local database successfully set up.\n" in caplog.text
 
@@ -41,7 +41,7 @@ def test_configure_database_value_error(caplog, mock_db_env, monkeypatch):
 
 
 @pytest.mark.parametrize("arg", ["local", "prod"])
-def test_run(caplog, mock_manager, arg):
+def test_run(caplog, mock_manager, mock_envar_yaml, arg):
     run(env=arg)
 
     assert f"Launching {arg} NightShift..." in caplog.text
@@ -56,7 +56,7 @@ def test_run(caplog, mock_manager, arg):
         ("run", "Launching local NightShift..."),
     ],
 )
-def test_main(mock_init_db, mock_manager, arg, output, caplog):
+def test_main(mock_init_db, mock_manager, mock_envar_yaml, arg, output, caplog):
     main([f"{arg}", "local"])
 
     assert output in caplog.text

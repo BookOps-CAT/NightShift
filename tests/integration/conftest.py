@@ -30,7 +30,7 @@ def mock_envar_yaml(monkeypatch, mock_db_env, mocker):
     mocker.patch("nightshift.bot.open", mock_read)
 
     def mock_data(*args, **kwargs):
-        return {}
+        return {"foo": "bar"}
 
     monkeypatch.setattr(yaml, "safe_load", mock_data)
 
