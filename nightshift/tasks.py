@@ -104,15 +104,14 @@ class Tasks:
         with self.sierra_platform_factory() as sierra_platform:
             for resource in resources:
                 response = sierra_platform.get_sierra_bib(resource.sierraId)
-                suppressed = response.is_suppressed()
-                status = response.get_status()
+                status = response.status
 
                 with self.db_provider.session_scope() as session:
                     update_resource(
                         session,
                         resource.sierraId,
                         resource.libraryId,
-                        suppressed=suppressed,
+                        suppressed=response.is_suppressed,
                         status=status,
                     )
                     if status in ("staff_enhanced", "staff_deleted"):
