@@ -71,7 +71,7 @@ def test_enhance_and_transfer_to_drive(
         )
 
         tasks = Tasks(db_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.enhance_and_output_bibs("ebook", resources)
+        tasks._enhance_and_output_bibs("ebook", resources)
 
     today = datetime.datetime.now().date()
     drive_creds = get_credentials()
@@ -93,7 +93,7 @@ def test_isolate_unprocessed_files(
         drive_creds = get_credentials()
         with Drive(*drive_creds) as drive:
             tasks = Tasks(db_session, "BPL", 2, stub_res_cat_by_name)
-            unproc = tasks.isolate_unprocessed_files(drive)
+            unproc = tasks._isolate_unprocessed_files(drive)
 
             assert (
                 "Found following remote files for BPL: ['BPLeres210701-pout.mrc']"

@@ -11,13 +11,10 @@ class TestProcessResourcesMocked:
     def test_new_resources(
         self,
         test_data_core,
-        mock_drive,
-        mock_drive_unprocessed_files,
-        mock_drive_fetch_file,
+        mock_unprocessed_files,
         mock_worldcat_brief_bib_matches,
         mock_check_resources_sierra_state_open,
         mock_get_worldcat_full_bibs,
-        mock_transfer_to_drive,
         db_provider,
     ):
         process_resources(db_provider)
@@ -36,14 +33,11 @@ class TestProcessResourcesMocked:
     def test_older_resources(
         self,
         test_data_rich,
-        mock_env_vars,
-        mock_drive,
         stub_resource,
-        mock_drive_unprocessed_files_empty,
+        mock_unprocessed_files_empty,
         mock_check_resources_sierra_state_open,
         mock_worldcat_brief_bib_matches,
         mock_get_worldcat_full_bibs,
-        mock_transfer_to_drive,
         db_provider,
     ):
         resource = stub_resource

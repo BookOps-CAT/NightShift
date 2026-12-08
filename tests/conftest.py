@@ -10,13 +10,15 @@ from paramiko import SFTPClient
 from paramiko.ssh_exception import SSHException
 from sqlalchemy import text
 
-from nightshift.comms.worldcat import Worldcat
+from nightshift.comms.worldcat import BriefBibResponse, Worldcat
 from nightshift.constants import LIBRARIES, RESOURCE_CATEGORIES, ROTTEN_APPLES
 from nightshift.datastore import (
     Base,
     DatabaseProvider,
     Library,
     OutputFile,
+    ResCatById,
+    ResCatByName,
     Resource,
     ResourceCategory,
     RottenApple,
@@ -24,7 +26,7 @@ from nightshift.datastore import (
     SourceFile,
     WorldcatQuery,
 )
-from nightshift.datastore_transactions import ResCatById, ResCatByName, parse_query_days
+from nightshift.datastore_transactions import parse_query_days
 
 
 class FakeUtcNow(datetime.datetime):
@@ -241,7 +243,7 @@ class MockFile:
 
 
 @pytest.fixture
-def mock_drive(monkeypatch, mocker, mock_env_vars):
+def mock_drive(monkeypatch, mocker):
     mock_obj = mocker.MagicMock()
 
     def mock_file(*args, **kwargs):
@@ -406,7 +408,7 @@ def mock_worldcat_session_error(monkeypatch):
 
 
 @pytest.fixture
-def stub_worldcat_session(mock_env_vars, mock_token, mock_worldcat_response):
+def stub_worldcat_session(mock_token, mock_worldcat_response):
     with Worldcat("NYP") as session:
         yield session
 
@@ -559,3 +561,69 @@ def mock_os_error_on_remove(monkeypatch):
         raise OSError
 
     monkeypatch.setattr("os.remove", os_error)
+
+
+@pytest.fixture
+def mock_task_manager(
+    monkeypatch,
+    stub_resource,
+    mock_drive,
+    mock_token,
+    mock_worldcat_response,
+    mock_platform_response,
+):
+    now = datetime.datetime.now(datetime.UTC)
+
+    def mock_resources(*args, **kwargs):
+        return [stub_resource]
+
+    def mock_output_file(*args, **kwargs):
+        return OutputFile(nid=1, libraryId=1, handle="foo.mrc", timestamp=now)
+
+    def mock_get_brief_bibs(*args, **kwargs):
+        bib_response = BriefBibResponse(mock_worldcat_response)
+        return [(stub_resource, bib_response)]
+
+    def mock_resource(*args, **kwargs):
+        return stub_resource
+
+    def mock_rotten_apples(*args, **kwargs):
+        return {1: ["UKAHL", "UAH", "FOO"], 2: ["UKAHL"], 3: ["UKAHL"]}
+
+    def mock_processed_files(*args, **kwargs):
+        return [SourceFile(nid=1, libraryId=1, handle="foo.mrc", timestamp=now)]
+
+    def mock_source_file(*args, **kwargs):
+        return SourceFile(nid=1, libraryId=1, handle="foo.mrc", timestamp=now)
+
+    def mock_tally(*args, **kwargs):
+        return 1
+
+    def null_return(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(
+        "nightshift.tasks.retrieve_open_matched_resources_with_full_bib", mock_resources
+    )
+    monkeypatch.setattr("nightshift.tasks.retrieve_new_resources", mock_resources)
+    monkeypatch.setattr(
+        "nightshift.tasks.retrieve_open_matched_resources_without_full_bib",
+        mock_resources,
+    )
+    monkeypatch.setattr(
+        "nightshift.tasks.retrieve_open_older_resources", mock_resources
+    )
+    monkeypatch.setattr(
+        "nightshift.tasks.retrieve_processed_files", mock_processed_files
+    )
+    monkeypatch.setattr("nightshift.tasks.retrieve_expired_resources", mock_resources)
+    monkeypatch.setattr("nightshift.tasks.set_resources_to_expired", mock_tally)
+    monkeypatch.setattr("nightshift.tasks.delete_resources", mock_tally)
+    monkeypatch.setattr("nightshift.tasks.retrieve_rotten_apples", mock_rotten_apples)
+    monkeypatch.setattr("nightshift.tasks.add_output_file", mock_output_file)
+    monkeypatch.setattr("nightshift.tasks.add_source_file", mock_source_file)
+    monkeypatch.setattr("nightshift.tasks.update_resource", mock_resource)
+    monkeypatch.setattr("nightshift.tasks.add_resource", mock_resource)
+    monkeypatch.setattr("nightshift.tasks.add_event", null_return)
+    monkeypatch.setattr("nightshift.tasks.retrieve_expired_resources", mock_resources)
+    monkeypatch.setattr(Worldcat, "get_brief_bibs", mock_get_brief_bibs)

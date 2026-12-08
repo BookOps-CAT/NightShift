@@ -3,19 +3,8 @@
 import logging
 
 from nightshift.datastore import DatabaseProvider
-from nightshift.datastore_transactions import (
-    add_event,
-    delete_resources,
-    library_by_id,
-    resource_category_by_name,
-    retrieve_expired_resources,
-    retrieve_new_resources,
-    retrieve_open_matched_resources_with_full_bib_obtained,
-    retrieve_open_matched_resources_without_full_bib,
-    retrieve_open_older_resources,
-    set_resources_to_expired,
-)
-from nightshift.tasks import Tasks
+from nightshift.datastore_transactions import library_by_id, resource_category_by_name
+from nightshift.tasks import MaintenanceTasks, Tasks
 
 logger = logging.getLogger("nightshift")
 
@@ -59,73 +48,21 @@ def process_resources(db_provider: DatabaseProvider) -> None:
 
         # ingest new resources
         tasks.ingest_new_files()
-        logger.info(f"New {library} remote files have been ingested.")
 
         # search newly added resources
-        with db_provider.session_scope() as session:
-            resources = retrieve_new_resources(session, lib_nid)
-
-        if resources:
-            tasks.get_worldcat_brief_bib_matches(resources)
-            logger.info(
-                f"Obtaining Worldcat matches for {len(resources)} {library} "
-                "new resources completed."
-            )
+        tasks.process_new_resources()
 
         # check & update status of older resources if changed in Sierra
-        for res_category, res_cat_data in res_cat.items():
-            for age_min, age_max in res_cat_data.queryDays:
-                with db_provider.session_scope() as session:
-                    resources = retrieve_open_older_resources(
-                        session, lib_nid, res_cat_data.nid, age_min, age_max
-                    )
-                if resources:
-                    tasks.check_resources_sierra_state(resources)
-                    logger.info(
-                        f"Checking Sierra status of {len(resources)} {library} "
-                        f"{res_category} older resources completed."
-                    )
+        tasks.check_older_resources()
 
         # search older resources again dropping resources already enhanced or deleted
-        for res_category, res_cat_data in res_cat.items():
-            for age_min, age_max in res_cat_data.queryDays:
-                with db_provider.session_scope() as session:
-                    resources = retrieve_open_older_resources(
-                        session, lib_nid, res_cat_data.nid, age_min, age_max
-                    )
-                # perform WorldCat searches for open older resources
-                if resources:
-                    tasks.get_worldcat_brief_bib_matches(resources)
-                    logger.info(
-                        f"Obtaining WorldCat matches for {len(resources)} "
-                        f"{library} {res_category} older resources completed."
-                    )
+        tasks.process_older_resources()
 
         # perform download of full records for matched resources
-        with db_provider.session_scope() as session:
-            resources = retrieve_open_matched_resources_without_full_bib(
-                session, lib_nid
-            )
-        if resources:
-            tasks.get_worldcat_full_bibs(resources)
-            logger.info(
-                f"Downloading {len(resources)} {library} "
-                "full records from WorldCat completed."
-            )
+        tasks.download_full_bibs()
 
         # serialize as MARC21 and output to a file of enhanced bibs
-        for res_category, res_cat_data in res_cat.items():
-            with db_provider.session_scope() as session:
-                resources = retrieve_open_matched_resources_with_full_bib_obtained(
-                    session, lib_nid, res_cat_data.nid
-                )
-            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
-            if resources:
-                tasks.enhance_and_output_bibs(res_category, resources)
-                logger.info(
-                    f"Enhancement and serialization of {library} {res_category} "
-                    "complete."
-                )
+        tasks.export_enhanced_bibs()
 
 
 def perform_db_maintenance(db_provider: DatabaseProvider) -> None:
@@ -133,31 +70,7 @@ def perform_db_maintenance(db_provider: DatabaseProvider) -> None:
     with db_provider.session_scope() as db_session:
         res_cat = resource_category_by_name(db_session)
 
-        for res_category, res_cat_data in res_cat.items():
-            # set to expired
-            expiration_age = res_cat_data.queryDays[-1][1]
-
-            # record status change for statistical purposes in Event table
-            resources = retrieve_expired_resources(
-                db_session, res_cat_data.nid, expiration_age
-            )
-            for resource in resources:
-                add_event(db_session, resource, status="expired")
-
-            # change status in Resource table
-            tally = set_resources_to_expired(
-                db_session, res_cat_data.nid, age=expiration_age
-            )
-            db_session.commit()
-            logger.info(
-                f"Changed {tally} {res_category} resource(s) status to 'expired'."
-            )
-
-            # delete resources 3 months older after they expired
-            deletion_age = expiration_age + 90
-            tally = delete_resources(db_session, res_cat_data.nid, deletion_age)
-            db_session.commit()
-            logger.info(
-                f"Deleted {tally} {res_category} resource(s) older than "
-                f"{deletion_age} days from the database."
-            )
+    for res_category, res_cat_data in res_cat.items():
+        tasks = MaintenanceTasks(db_provider, res_category, res_cat_data)
+        tasks.clean_up_expired_resources()
+        tasks.delete_old_resources()

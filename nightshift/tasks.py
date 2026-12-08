@@ -1,29 +1,47 @@
 """Manages tasks performed by NightShift application."""
 
+import io
 import logging
-import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from functools import cached_property
+from pathlib import Path
 
 from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform
 from nightshift.comms.storage import Drive, get_credentials
-from nightshift.comms.worldcat import Worldcat
-from nightshift.datastore import DatabaseProvider, Resource, WorldcatQuery
-from nightshift.datastore_transactions import (
+from nightshift.comms.worldcat import BriefBibResponse, Worldcat
+from nightshift.datastore import (
+    DatabaseProvider,
     ResCatById,
     ResCatByName,
+    Resource,
+    WorldcatQuery,
+)
+from nightshift.datastore_transactions import (
     add_event,
     add_output_file,
     add_resource,
     add_source_file,
+    delete_resources,
+    retrieve_expired_resources,
+    retrieve_new_resources,
+    retrieve_open_matched_resources_with_full_bib,
+    retrieve_open_matched_resources_without_full_bib,
+    retrieve_open_older_resources,
     retrieve_processed_files,
     retrieve_rotten_apples,
+    set_resources_to_expired,
     update_resource,
 )
 from nightshift.marc.marc_parser import BibReader
 from nightshift.marc.marc_writer import BibEnhancer
 
 logger = logging.getLogger("nightshift")
+
+SIERRA_SESSION_CALLABLES: dict[str, Callable[..., BplSolr | NypPlatform]] = {
+    "NYP": NypPlatform,
+    "BPL": BplSolr,
+}
 
 
 class Tasks:
@@ -52,12 +70,21 @@ class Tasks:
         self.db_provider = db_provider
         self.library = library
         self.libraryId = libraryId
-        self._res_cat = resource_categories
-        self._res_cat_idx = self._create_resource_category_idx()
-        self.rotten_apples: dict[int, list[str]] = {}
+        self.res_cat = resource_categories
+        try:
+            self.sierra_platform_factory = SIERRA_SESSION_CALLABLES[self.library]
+        except KeyError as exc:
+            logger.error(
+                f"Invalid library argument passed: '{self.library}'. "
+                f"Must be 'NYP' or 'BPL'."
+            )
+            raise ValueError(
+                "Invalid library argument. Must be 'NYP' or 'BPL'"
+            ) from exc
 
-    def _create_resource_category_idx(self) -> dict[int, ResCatById]:
-        """Create a dictionary of resource categories by their id."""
+    @cached_property
+    def res_cat_idx(self) -> dict[int, ResCatById]:
+        """A dictionary of resource categories by their id."""
         return {
             data.nid: ResCatById(
                 name,
@@ -67,50 +94,38 @@ class Tasks:
                 data.dstTags2Delete,
                 data.queryDays,
             )
-            for name, data in self._res_cat.items()
+            for name, data in self.res_cat.items()
         }
 
-    def _create_rotten_apples_idx(self) -> dict[int, list[str]]:
-        """Return dict of org codes whose records to exclude from WorldCat results."""
+    @cached_property
+    def rotten_apples(self) -> dict[int, list[str]]:
+        """Dict of org codes whose records to exclude from WorldCat results."""
         with self.db_provider.session_scope() as session:
             return retrieve_rotten_apples(session)
 
-    def check_resources_sierra_state(self, resources: list[Resource]) -> None:
+    def _check_resources_sierra_state(self, resources: list[Resource]) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
-        sierra_platform_factory: Callable[..., BplSolr | NypPlatform]
-        if self.library == "NYP":
-            sierra_platform_factory = NypPlatform
-        elif self.library == "BPL":
-            sierra_platform_factory = BplSolr
-        else:
-            logger.error(
-                f"Invalid library argument passed: '{self.library}'. "
-                "Must be 'NYP' or 'BPL'."
-            )
-            raise ValueError("Invalid library argument. Must be 'NYP' or 'BPL'")
-
         logger.info(
             f"Checking {self.library} Sierra status for {len(resources)} resources."
         )
 
-        with sierra_platform_factory() as sierra_platform:
+        with self.sierra_platform_factory() as sierra_platform:
             for resource in resources:
                 response = sierra_platform.get_sierra_bib(resource.sierraId)
-                resource.suppressed = response.is_suppressed()
-                resource.status = response.get_status()
+                status = response.status
 
                 with self.db_provider.session_scope() as session:
                     update_resource(
                         session,
                         resource.sierraId,
                         resource.libraryId,
-                        suppressed=resource.suppressed,
-                        status=resource.status,
+                        suppressed=response.is_suppressed,
+                        status=status,
                     )
-                    if resource.status in ("staff_enhanced", "staff_deleted"):
-                        add_event(session, resource, status=resource.status)
+                    if status in ("staff_enhanced", "staff_deleted"):
+                        add_event(session, resource, status)
 
-    def enhance_and_output_bibs(
+    def _enhance_and_output_bibs(
         self, resource_category: str, resources: list[Resource]
     ) -> None:
         """Review WorldCat results and update records in DB with resulting MARC records.
@@ -125,13 +140,42 @@ class Tasks:
                                             instances to be processed
 
         """
-        temp_file, enhanced_resources = self.manipulate_and_serialize_bibs(
+        temp_file, enhanced_resources = self._manipulate_and_serialize_bibs(
             resource_category, resources
         )
-        remote_file = self.transfer_to_drive(resource_category, temp_file)
-        self.update_status_to_upgraded(remote_file, enhanced_resources)
+        if not temp_file:
+            logger.info("No source file to output to SFTP.")
+            return
+        remote_file = self._transfer_to_drive(resource_category, temp_file)
+        self._update_status_to_upgraded(remote_file, enhanced_resources)
 
-    def get_worldcat_brief_bib_matches(self, resources: list[Resource]) -> None:
+    def _enhance_single_bib(self, resource: Resource, out_fh: str) -> bool:
+        """Enhance a single resource and write to file, or reset match on failure."""
+        logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
+        be = BibEnhancer(resource, self.library, self.res_cat_idx)
+        be.manipulate()
+
+        if be.is_acceptable():
+            be.save2file(out_fh)
+            logger.debug(
+                f"{self.library} b{resource.sierraId}a has been output to '{out_fh}'."
+            )
+            return True
+
+        with self.db_provider.session_scope() as session:
+            update_resource(
+                session,
+                resource.sierraId,
+                resource.libraryId,
+                oclcMatchNumber=None,
+                fullBib=None,
+            )
+        logger.warning(
+            f"{self.library} b{resource.sierraId}a enhancement incomplete. Skipping."
+        )
+        return False
+
+    def _get_worldcat_brief_bib_matches(self, resources: list[Resource]) -> None:
         """Query Worldcat for given resources and persist responses in the database.
 
         Args:
@@ -143,47 +187,14 @@ class Tasks:
             f"Searching Worldcat for brief records for {len(resources)} resources."
         )
 
-        self.rotten_apples = (
-            self._create_rotten_apples_idx()
-            if not self.rotten_apples
-            else self.rotten_apples
-        )
-
         with Worldcat(self.library) as worldcat:
             results = worldcat.get_brief_bibs(
                 resources, rotten_apples=self.rotten_apples
             )
             for resource, response in results:
-                with self.db_provider.session_scope() as session:
-                    if response.is_match:
-                        instance = update_resource(
-                            session,
-                            resource.sierraId,
-                            resource.libraryId,
-                            oclcMatchNumber=response.oclc_number,
-                        )
-                        instance.queries.append(
-                            WorldcatQuery(
-                                resourceId=resource.nid,
-                                match=True,
-                                response=response.as_json,
-                            )
-                        )
-                        add_event(session, resource, status="worldcat_hit")
-                    else:
-                        db_res = update_resource(
-                            session, resource.sierraId, resource.libraryId
-                        )
-                        db_res.queries.append(
-                            WorldcatQuery(
-                                resourceId=resource.nid,
-                                match=False,
-                                response=response.as_json,
-                            )
-                        )
-                        add_event(session, resource, status="worldcat_miss")
+                self._record_brief_bib_result(resource, response)
 
-    def get_worldcat_full_bibs(self, resources: list[Resource]) -> None:
+    def _get_worldcat_full_bibs(self, resources: list[Resource]) -> None:
         """Retrieve full bib records from MetadataAPI and save responses to the db."""
         logger.info(
             f"Downloading full records from WorldCat for {len(resources)} resources."
@@ -196,34 +207,22 @@ class Tasks:
                         session, resource.sierraId, resource.libraryId, fullBib=response
                     )
 
-    def ingest_new_files(self) -> None:
-        """Import resources from newly added SFTP files to the database."""
-        drive_creds = get_credentials()
-        with Drive(*drive_creds) as drive:
-            unproc_files = self.isolate_unprocessed_files(drive)
-            logger.info(f"Found following unprocessed files: {unproc_files}.")
+    def _ingest_single_file(self, handle: str, marc_target: io.BytesIO) -> None:
+        """Fetch, parse, and persist a single MARC file from SFTP."""
+        marc_reader = BibReader(marc_target, self.library, self.libraryId, self.res_cat)
 
-            for handle in unproc_files:
-                marc_target = drive.fetch_file(handle)
-                marc_reader = BibReader(
-                    marc_target, self.library, self.libraryId, self._res_cat
-                )
+        with self.db_provider.session_scope() as session:
+            file_record = add_source_file(session, self.libraryId, handle)
+            logger.debug(f"Added SourceFile record for '{handle}': {file_record}")
 
-                with self.db_provider.session_scope() as session:
-                    file_record = add_source_file(session, self.libraryId, handle)
-                    logger.debug(
-                        f"Added SourceFile record for '{handle}': {file_record}"
-                    )
+            count = 0
+            for count, resource in enumerate(marc_reader, start=1):
+                resource.sourceId = file_record.nid
+                add_resource(session, resource)
 
-                    n = 0
-                    for resource in marc_reader:
-                        n += 1
-                        resource.sourceId = file_record.nid
-                        add_resource(session, resource)
+            logger.info(f"Ingested {count} records from the file '{handle}")
 
-                    logger.info(f"Ingested {n} records from the file '{handle}'.")
-
-    def isolate_unprocessed_files(self, drive: Drive) -> list[str]:
+    def _isolate_unprocessed_files(self, drive: Drive) -> list[str]:
         """Find unprocessed files on SFTP drive.
 
         Compares db SourceFile record handles with handles retrieved from the drive.
@@ -241,7 +240,18 @@ class Tasks:
 
         return [f for f in library_remote_files if f not in proc_files]
 
-    def manipulate_and_serialize_bibs(
+    def _iter_older_resources(self) -> Iterator[tuple[str, list[Resource]]]:
+        """Yield (category_name, resources) for each category and query window."""
+        for res_category, res_cat_data in self.res_cat.items():
+            for age_min, age_max in res_cat_data.queryDays:
+                with self.db_provider.session_scope() as session:
+                    resources = retrieve_open_older_resources(
+                        session, self.libraryId, res_cat_data.nid, age_min, age_max
+                    )
+                if resources:
+                    yield res_category, resources
+
+    def _manipulate_and_serialize_bibs(
         self,
         resource_category: str,
         resources: list[Resource],
@@ -259,58 +269,41 @@ class Tasks:
             tuple (output file, list of enhanced resources)
 
         """
-        enhanced_resources = []
-        skipped_resources = []
+        Path(out_fh).unlink(missing_ok=True)
 
-        try:
-            os.remove(out_fh)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            logger.error(
-                f"Unable to empty temp file '{out_fh}' before appending MARC "
-                f"records. Error {exc}"
-            )
-            raise
-
-        for resource in resources:
-            logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
-            be = BibEnhancer(resource, self.library, self._res_cat_idx)
-            be.manipulate()
-            if be.is_acceptable():
-                be.save2file(out_fh)
-                logger.debug(
-                    f"{self.library} b{resource.sierraId}a has been output "
-                    f"to '{out_fh}'."
-                )
-                enhanced_resources.append(resource)
-            else:
-                with self.db_provider.session_scope() as session:
-                    update_resource(
-                        session,
-                        resource.sierraId,
-                        resource.libraryId,
-                        oclcMatchNumber=None,
-                        fullBib=None,
-                    )
-                logger.warning(
-                    f"{self.library} b{resource.sierraId}a enhancement incomplete. "
-                    "Skipping."
-                )
-                skipped_resources.append(resource)
+        enhanced = [i for i in resources if self._enhance_single_bib(i, out_fh)]
+        skipped_count = len(resources) - len(enhanced)
 
         logger.info(
-            f"Enhanced and serialized {len(enhanced_resources)} and skipped "
-            f"{len(skipped_resources)} {self.library} {resource_category} record(s)."
+            f"Enhanced and serialized {len(enhanced)} and skipped "
+            f"{skipped_count} {self.library} {resource_category} record(s)."
         )
 
-        if len(enhanced_resources) > 0:
-            return (out_fh, enhanced_resources)
-        return (None, enhanced_resources)
+        if len(enhanced) > 0:
+            return (out_fh, enhanced)
+        return (None, enhanced)
 
-    def transfer_to_drive(
-        self, resource_category: str, src_file: str | None
-    ) -> str | None:
+    def _record_brief_bib_result(
+        self, resource: Resource, response: BriefBibResponse
+    ) -> None:
+        """Persist a single WorldCat brief bib search result."""
+        updates = {"oclcMatchNumber": response.oclc_number} if response.is_match else {}
+        status = "worldcat_hit" if response.is_match else "worldcat_miss"
+
+        with self.db_provider.session_scope() as session:
+            instance = update_resource(
+                session, resource.sierraId, resource.libraryId, **updates
+            )
+            instance.queries.append(
+                WorldcatQuery(
+                    resourceId=resource.nid,
+                    match=response.is_match,
+                    response=response.as_json,
+                )
+            )
+            add_event(session, resource, status=status)
+
+    def _transfer_to_drive(self, resource_category: str, src_file: str) -> str:
         """Transfer local temporary MARC21 file to network drive.
 
         The `library` and `resource_category` args are used for the file name on the
@@ -332,13 +325,10 @@ class Tasks:
 
         creds = get_credentials()
         with Drive(*creds) as drive:
-            if src_file is not None:
-                return drive.output_file(src_file, remote_file_name_base)
-            logger.info("No source file to output to SFTP.")
-        return None
+            return drive.output_file(src_file, remote_file_name_base)
 
-    def update_status_to_upgraded(
-        self, out_file_handle: str | None, resources: list[Resource]
+    def _update_status_to_upgraded(
+        self, out_file_handle: str, resources: list[Resource]
     ) -> None:
         """Upgrade status to "bot_enhanced" for given resources and record file id.
 
@@ -350,13 +340,6 @@ class Tasks:
                                             instances
 
         """
-        if out_file_handle is None:
-            logger.info(
-                "Skipping resources enhancement status update. "
-                "No SFTP output file this time."
-            )
-            return
-
         logger.info(f"Updating {len(resources)} resources status to 'bot_enhanced'.")
 
         with self.db_provider.session_scope() as session:
@@ -372,3 +355,125 @@ class Tasks:
                     enhanceTimestamp=datetime.now(UTC),
                 )
                 add_event(session, resource, status="bot_enhanced")
+
+    def check_older_resources(self) -> None:
+        """Check & update status of older resources if changed in Sierra."""
+        for res_category, resources in self._iter_older_resources():
+            self._check_resources_sierra_state(resources)
+            logger.info(
+                f"Checking Sierra status of {len(resources)} {self.library} "
+                f"{res_category} older resources completed."
+            )
+
+    def ingest_new_files(self) -> None:
+        """Import resources from newly added SFTP files to the database."""
+        drive_creds = get_credentials()
+        with Drive(*drive_creds) as drive:
+            unproc_files = self._isolate_unprocessed_files(drive)
+            logger.info(f"Found following unprocessed files: {unproc_files}.")
+
+            for handle in unproc_files:
+                marc_target = drive.fetch_file(handle)
+                self._ingest_single_file(handle, marc_target)
+        logger.info(f"New {self.library} remote files have been ingested.")
+
+    def process_new_resources(self) -> None:
+        """Search newly added resources."""
+        with self.db_provider.session_scope() as session:
+            resources = retrieve_new_resources(session, self.libraryId)
+
+        if resources:
+            self._get_worldcat_brief_bib_matches(resources)
+            logger.info(
+                f"Obtaining Worldcat matches for {len(resources)} {self.library} "
+                "new resources completed."
+            )
+
+    def process_older_resources(self) -> None:
+        """Search older resources again dropping enhanced or deleted resources."""
+        for res_category, resources in self._iter_older_resources():
+            # perform WorldCat searches for open older resources
+            self._get_worldcat_brief_bib_matches(resources)
+            logger.info(
+                f"Obtaining WorldCat matches for {len(resources)} "
+                f"{self.library} {res_category} older resources completed."
+            )
+
+    def download_full_bibs(self) -> None:
+        """Perform download of full records for matched resources."""
+        with self.db_provider.session_scope() as session:
+            resources = retrieve_open_matched_resources_without_full_bib(
+                session, self.libraryId
+            )
+        if resources:
+            self._get_worldcat_full_bibs(resources)
+            logger.info(
+                f"Downloading {len(resources)} {self.library} "
+                "full records from WorldCat completed."
+            )
+
+    def export_enhanced_bibs(self) -> None:
+        """Serialize as MARC21 and output to a file of enhanced bibs."""
+        for res_category, res_cat_data in self.res_cat.items():
+            with self.db_provider.session_scope() as session:
+                resources = retrieve_open_matched_resources_with_full_bib(
+                    session, self.libraryId, res_cat_data.nid
+                )
+            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
+            if resources:
+                self._enhance_and_output_bibs(res_category, resources)
+                logger.info(
+                    f"Enhancement and serialization of {self.library} {res_category} "
+                    "complete."
+                )
+
+
+class MaintenanceTasks:
+    """Handle tasks completed during NightShift db maintenance."""
+
+    def __init__(
+        self,
+        db_provider: DatabaseProvider,
+        res_category: str,
+        res_cat_data: ResCatByName,
+    ) -> None:
+        """Initialize a `MaintenanceTasks` instance.
+
+        Args:
+            db_provider: `DatabaseProvider` instance
+            res_category: the name of a resource category
+            res_cat_data: a `ResCatByName` object
+
+        """
+        self.db_provider = db_provider
+        self.res_category = res_category
+        self.res_cat_data = res_cat_data
+        self.expiration_age = self.res_cat_data.queryDays[-1][1]
+
+    def clean_up_expired_resources(self) -> None:
+        """Retrieve expired resources and update database."""
+        with self.db_provider.session_scope() as session:
+            # record status change for statistical purposes in Event table
+            resources = retrieve_expired_resources(
+                session, self.res_cat_data.nid, self.expiration_age
+            )
+            for resource in resources:
+                add_event(session, resource, status="expired")
+
+            # change status in Resource table
+            tally = set_resources_to_expired(
+                session, self.res_cat_data.nid, age=self.expiration_age
+            )
+        logger.info(
+            f"Changed {tally} {self.res_category} resource(s) status to 'expired'."
+        )
+
+    def delete_old_resources(self) -> None:
+        """Delete resources three months past expiration."""
+        with self.db_provider.session_scope() as session:
+            deletion_age = self.expiration_age + 90
+            tally = delete_resources(session, self.res_cat_data.nid, deletion_age)
+        logger.info(
+            f"Deleted {tally} {self.res_category} resource(s) older than "
+            f"{deletion_age} days from the database."
+        )

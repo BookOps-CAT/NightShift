@@ -23,22 +23,22 @@ class TestSearchResponse:
         assert sr.library == "BPL"
         assert sr.sierraId == 11111111
         assert sr.json_response == mock_solr_response.json()
-        assert sr.is_suppressed() is False
-        assert sr.get_status() == "staff_enhanced"
+        assert sr.is_suppressed is False
+        assert sr.status == "staff_enhanced"
 
     def test_search_response_platform(self, mock_platform_response):
         sr = SearchResponse(11111111, "NYP", mock_platform_response)
         assert sr.library == "NYP"
         assert sr.sierraId == 11111111
         assert sr.json_response == mock_platform_response.json()
-        assert sr.is_suppressed() is False
-        assert sr.get_status() == "staff_enhanced"
+        assert sr.is_suppressed is False
+        assert sr.status == "staff_enhanced"
 
     def test_search_response_solr_oclc_origin(self, mock_solr_record_oclc_origin):
         sr = SearchResponse(11111111, "BPL", mock_solr_record_oclc_origin)
         assert sr.library == "BPL"
         assert sr.sierraId == 11111111
-        assert sr.get_status() == "staff_enhanced"
+        assert sr.status == "staff_enhanced"
 
     def test_search_response_platform_oclc_origin(
         self, mock_platform_record_oclc_origin
@@ -46,22 +46,22 @@ class TestSearchResponse:
         sr = SearchResponse(11111111, "NYP", mock_platform_record_oclc_origin)
         assert sr.library == "NYP"
         assert sr.sierraId == 11111111
-        assert sr.get_status() == "staff_enhanced"
+        assert sr.status == "staff_enhanced"
 
     def test_search_response_solr_not_found(self, mock_solr_record_not_found):
         sr = SearchResponse(11111111, "BPL", mock_solr_record_not_found)
-        assert sr.is_suppressed() is False
-        assert sr.get_status() == "staff_deleted"
+        assert sr.is_suppressed is False
+        assert sr.status == "staff_deleted"
 
     def test_search_response_platform_staff_deleted(self, mock_platform_deleted_record):
         sr = SearchResponse(11111111, "NYP", mock_platform_deleted_record)
-        assert sr.is_suppressed() is False
-        assert sr.get_status() == "staff_deleted"
+        assert sr.is_suppressed is False
+        assert sr.status == "staff_deleted"
 
     def test_search_response_platform_not_found(self, mock_platform_record_not_found):
         sr = SearchResponse(11111111, "NYP", mock_platform_record_not_found)
-        assert sr.is_suppressed() is False
-        assert sr.get_status() == "staff_deleted"
+        assert sr.is_suppressed is False
+        assert sr.status == "staff_deleted"
 
     def test_search_response_platform_error(self, mock_400_response, caplog):
         with pytest.raises(SierraSearchPlatformError):
@@ -73,13 +73,13 @@ class TestSearchResponse:
 
     def test_search_response_solr_suppressed(self, mock_solr_record_suppressed):
         sr = SearchResponse(11111111, "BPL", mock_solr_record_suppressed)
-        assert sr.is_suppressed() is True
-        assert sr.get_status() == "open"
+        assert sr.is_suppressed is True
+        assert sr.status == "open"
 
     def test_search_response_platform_suppressed(self, mock_platform_record_suppressed):
         sr = SearchResponse(11111111, "NYP", mock_platform_record_suppressed)
-        assert sr.is_suppressed() is True
-        assert sr.get_status() == "open"
+        assert sr.is_suppressed is True
+        assert sr.status == "open"
 
 
 class TestNypPlatformMocked:

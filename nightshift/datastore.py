@@ -1,6 +1,7 @@
 """NightShift's database schema."""
 
 import datetime
+from collections import namedtuple
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -41,6 +42,30 @@ STATUS = ENUM(
     "worldcat_hit",
     name="status",
     metadata=Base.metadata,
+)
+
+ResCatById = namedtuple(
+    "ResCatById",
+    [
+        "name",
+        "sierraBibFormatBpl",
+        "sierraBibFormatNyp",
+        "srcTags2Keep",
+        "dstTags2Delete",
+        "queryDays",
+    ],
+)
+
+ResCatByName = namedtuple(
+    "ResCatByName",
+    [
+        "nid",
+        "sierraBibFormatBpl",
+        "sierraBibFormatNyp",
+        "srcTags2Keep",
+        "dstTags2Delete",
+        "queryDays",
+    ],
 )
 
 

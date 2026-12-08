@@ -12,8 +12,7 @@ from typing import BinaryIO
 
 from bookops_marc import Bib, SierraBibReader
 
-from ..datastore import Resource
-from ..datastore_transactions import ResCatByName
+from ..datastore import ResCatByName, Resource
 
 logger = logging.getLogger("nightshift")
 

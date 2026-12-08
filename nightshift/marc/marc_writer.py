@@ -9,8 +9,7 @@ from bookops_marc.models import OclcNumber
 from pymarc import Field, Indicators, Subfield, parse_xml_to_array
 
 from .. import __title__, __version__
-from ..datastore import Resource
-from ..datastore_transactions import ResCatById
+from ..datastore import ResCatById, Resource
 
 logger = logging.getLogger("nightshift")
 

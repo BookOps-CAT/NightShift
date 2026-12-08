@@ -77,14 +77,6 @@ class SearchResponse:
         self.json_response = self.response.json()
 
     @property
-    def record(self) -> dict[str, Any]:
-        """Sierra record from BPL Solr or NYPL Platform."""
-        if self.library == "NYP":
-            return self.json_response.get("data", {})
-        else:
-            response = self.json_response.get("response", {}).get("docs", [])
-            return response[0] if response else {}
-
     def is_suppressed(self) -> bool:
         """Check if Sierra bib is suppressed.
 
@@ -94,7 +86,17 @@ class SearchResponse:
         """
         return bool(self.record.get("suppressed"))
 
-    def get_status(self) -> str | None:
+    @property
+    def record(self) -> dict[str, Any]:
+        """Sierra record from BPL Solr or NYPL Platform."""
+        if self.library == "NYP":
+            return self.json_response.get("data", {})
+        else:
+            response = self.json_response.get("response", {}).get("docs", [])
+            return response[0] if response else {}
+
+    @property
+    def status(self) -> str | None:
         """Determine status of record in Sierra.
 
         Returns:
