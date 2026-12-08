@@ -21,8 +21,11 @@ from nightshift.datastore_transactions import (
     add_output_file,
     add_resource,
     add_source_file,
+    delete_resources,
+    retrieve_expired_resources,
     retrieve_processed_files,
     retrieve_rotten_apples,
+    set_resources_to_expired,
     update_resource,
 )
 from nightshift.marc.marc_parser import BibReader
@@ -373,3 +376,54 @@ class Tasks:
                     enhanceTimestamp=datetime.now(UTC),
                 )
                 add_event(session, resource, status="bot_enhanced")
+
+
+class MaintenanceTasks:
+    """Handle tasks completed during NightShift db maintenance."""
+
+    def __init__(
+        self,
+        db_provider: DatabaseProvider,
+        res_category: str,
+        res_cat_data: ResCatByName,
+    ) -> None:
+        """Initialize a `MaintenanceTasks` instance.
+
+        Args:
+            db_provider: `DatabaseProvider` instance
+            res_category: the name of a resource category
+            res_cat_data: a `ResCatByName` object
+
+        """
+        self.db_provider = db_provider
+        self.res_category = res_category
+        self.res_cat_data = res_cat_data
+        self.expiration_age = self.res_cat_data.queryDays[-1][1]
+
+    def clean_up_expired_resources(self) -> None:
+        """Retrieve expired resources and update database."""
+        with self.db_provider.session_scope() as session:
+            # record status change for statistical purposes in Event table
+            resources = retrieve_expired_resources(
+                session, self.res_cat_data.nid, self.expiration_age
+            )
+            for resource in resources:
+                add_event(session, resource, status="expired")
+
+            # change status in Resource table
+            tally = set_resources_to_expired(
+                session, self.res_cat_data.nid, age=self.expiration_age
+            )
+        logger.info(
+            f"Changed {tally} {self.res_category} resource(s) status to 'expired'."
+        )
+
+    def delete_old_resources(self) -> None:
+        """Delete resources three months past expiration."""
+        with self.db_provider.session_scope() as session:
+            deletion_age = self.expiration_age + 90
+            tally = delete_resources(session, self.res_cat_data.nid, deletion_age)
+        logger.info(
+            f"Deleted {tally} {self.res_category} resource(s) older than "
+            f"{deletion_age} days from the database."
+        )

@@ -4,18 +4,14 @@ import logging
 
 from nightshift.datastore import DatabaseProvider
 from nightshift.datastore_transactions import (
-    add_event,
-    delete_resources,
     library_by_id,
     resource_category_by_name,
-    retrieve_expired_resources,
     retrieve_new_resources,
     retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
-    set_resources_to_expired,
 )
-from nightshift.tasks import Tasks
+from nightshift.tasks import MaintenanceTasks, Tasks
 
 logger = logging.getLogger("nightshift")
 
@@ -133,31 +129,7 @@ def perform_db_maintenance(db_provider: DatabaseProvider) -> None:
     with db_provider.session_scope() as db_session:
         res_cat = resource_category_by_name(db_session)
 
-        for res_category, res_cat_data in res_cat.items():
-            # set to expired
-            expiration_age = res_cat_data.queryDays[-1][1]
-
-            # record status change for statistical purposes in Event table
-            resources = retrieve_expired_resources(
-                db_session, res_cat_data.nid, expiration_age
-            )
-            for resource in resources:
-                add_event(db_session, resource, status="expired")
-
-            # change status in Resource table
-            tally = set_resources_to_expired(
-                db_session, res_cat_data.nid, age=expiration_age
-            )
-            db_session.commit()
-            logger.info(
-                f"Changed {tally} {res_category} resource(s) status to 'expired'."
-            )
-
-            # delete resources 3 months older after they expired
-            deletion_age = expiration_age + 90
-            tally = delete_resources(db_session, res_cat_data.nid, deletion_age)
-            db_session.commit()
-            logger.info(
-                f"Deleted {tally} {res_category} resource(s) older than "
-                f"{deletion_age} days from the database."
-            )
+    for res_category, res_cat_data in res_cat.items():
+        tasks = MaintenanceTasks(db_provider, res_category, res_cat_data)
+        tasks.clean_up_expired_resources()
+        tasks.delete_old_resources()
