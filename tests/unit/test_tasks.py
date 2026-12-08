@@ -452,15 +452,6 @@ def test_transfer_to_drive(tmpdir, mock_drive, stub_res_cat_by_name):
     assert res == f"{base_name}-01.mrc" or res is not None
 
 
-def test_transfer_to_drive_temp_file_not_created(
-    caplog, mock_drive, stub_res_cat_by_name
-):
-    tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-    remote_file = tasks._transfer_to_drive("ebook", None)
-    assert remote_file is None
-    assert "No source file to output to SFTP" in caplog.text
-
-
 def test_update_status_to_upgraded(
     caplog, db_provider, test_data_rich, stub_res_cat_by_name
 ):

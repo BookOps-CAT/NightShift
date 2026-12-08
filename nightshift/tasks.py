@@ -9,7 +9,7 @@ from pathlib import Path
 
 from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform
 from nightshift.comms.storage import Drive, get_credentials
-from nightshift.comms.worldcat import Worldcat
+from nightshift.comms.worldcat import BriefBibResponse, Worldcat
 from nightshift.datastore import (
     DatabaseProvider,
     ResCatById,
@@ -143,8 +143,37 @@ class Tasks:
         temp_file, enhanced_resources = self._manipulate_and_serialize_bibs(
             resource_category, resources
         )
+        if not temp_file:
+            logger.info("No source file to output to SFTP.")
+            return
         remote_file = self._transfer_to_drive(resource_category, temp_file)
         self._update_status_to_upgraded(remote_file, enhanced_resources)
+
+    def _enhance_single_bib(self, resource: Resource, out_fh: str) -> bool:
+        """Enhance a single resource and write to file, or reset match on failure."""
+        logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
+        be = BibEnhancer(resource, self.library, self.res_cat_idx)
+        be.manipulate()
+
+        if be.is_acceptable():
+            be.save2file(out_fh)
+            logger.debug(
+                f"{self.library} b{resource.sierraId}a has been output to '{out_fh}'."
+            )
+            return True
+
+        with self.db_provider.session_scope() as session:
+            update_resource(
+                session,
+                resource.sierraId,
+                resource.libraryId,
+                oclcMatchNumber=None,
+                fullBib=None,
+            )
+        logger.warning(
+            f"{self.library} b{resource.sierraId}a enhancement incomplete. Skipping."
+        )
+        return False
 
     def _get_worldcat_brief_bib_matches(self, resources: list[Resource]) -> None:
         """Query Worldcat for given resources and persist responses in the database.
@@ -163,34 +192,7 @@ class Tasks:
                 resources, rotten_apples=self.rotten_apples
             )
             for resource, response in results:
-                with self.db_provider.session_scope() as session:
-                    if response.is_match:
-                        instance = update_resource(
-                            session,
-                            resource.sierraId,
-                            resource.libraryId,
-                            oclcMatchNumber=response.oclc_number,
-                        )
-                        instance.queries.append(
-                            WorldcatQuery(
-                                resourceId=resource.nid,
-                                match=True,
-                                response=response.as_json,
-                            )
-                        )
-                        add_event(session, resource, status="worldcat_hit")
-                    else:
-                        db_res = update_resource(
-                            session, resource.sierraId, resource.libraryId
-                        )
-                        db_res.queries.append(
-                            WorldcatQuery(
-                                resourceId=resource.nid,
-                                match=False,
-                                response=response.as_json,
-                            )
-                        )
-                        add_event(session, resource, status="worldcat_miss")
+                self._record_brief_bib_result(resource, response)
 
     def _get_worldcat_full_bibs(self, resources: list[Resource]) -> None:
         """Retrieve full bib records from MetadataAPI and save responses to the db."""
@@ -267,49 +269,41 @@ class Tasks:
             tuple (output file, list of enhanced resources)
 
         """
-        enhanced_resources = []
-        skipped_resources = []
-
         Path(out_fh).unlink(missing_ok=True)
 
-        for resource in resources:
-            logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
-            be = BibEnhancer(resource, self.library, self.res_cat_idx)
-            be.manipulate()
-            if be.is_acceptable():
-                be.save2file(out_fh)
-                logger.debug(
-                    f"{self.library} b{resource.sierraId}a has been output "
-                    f"to '{out_fh}'."
-                )
-                enhanced_resources.append(resource)
-            else:
-                with self.db_provider.session_scope() as session:
-                    update_resource(
-                        session,
-                        resource.sierraId,
-                        resource.libraryId,
-                        oclcMatchNumber=None,
-                        fullBib=None,
-                    )
-                logger.warning(
-                    f"{self.library} b{resource.sierraId}a enhancement incomplete. "
-                    "Skipping."
-                )
-                skipped_resources.append(resource)
+        enhanced = [i for i in resources if self._enhance_single_bib(i, out_fh)]
+        skipped_count = len(resources) - len(enhanced)
 
         logger.info(
-            f"Enhanced and serialized {len(enhanced_resources)} and skipped "
-            f"{len(skipped_resources)} {self.library} {resource_category} record(s)."
+            f"Enhanced and serialized {len(enhanced)} and skipped "
+            f"{skipped_count} {self.library} {resource_category} record(s)."
         )
 
-        if len(enhanced_resources) > 0:
-            return (out_fh, enhanced_resources)
-        return (None, enhanced_resources)
+        if len(enhanced) > 0:
+            return (out_fh, enhanced)
+        return (None, enhanced)
 
-    def _transfer_to_drive(
-        self, resource_category: str, src_file: str | None
-    ) -> str | None:
+    def _record_brief_bib_result(
+        self, resource: Resource, response: BriefBibResponse
+    ) -> None:
+        """Persist a single WorldCat brief bib search result."""
+        updates = {"oclcMatchNumber": response.oclc_number} if response.is_match else {}
+        status = "worldcat_hit" if response.is_match else "worldcat_miss"
+
+        with self.db_provider.session_scope() as session:
+            instance = update_resource(
+                session, resource.sierraId, resource.libraryId, **updates
+            )
+            instance.queries.append(
+                WorldcatQuery(
+                    resourceId=resource.nid,
+                    match=response.is_match,
+                    response=response.as_json,
+                )
+            )
+            add_event(session, resource, status=status)
+
+    def _transfer_to_drive(self, resource_category: str, src_file: str) -> str:
         """Transfer local temporary MARC21 file to network drive.
 
         The `library` and `resource_category` args are used for the file name on the
@@ -331,10 +325,7 @@ class Tasks:
 
         creds = get_credentials()
         with Drive(*creds) as drive:
-            if src_file is not None:
-                return drive.output_file(src_file, remote_file_name_base)
-            logger.info("No source file to output to SFTP.")
-        return None
+            return drive.output_file(src_file, remote_file_name_base)
 
     def _update_status_to_upgraded(
         self, out_file_handle: str | None, resources: list[Resource]
