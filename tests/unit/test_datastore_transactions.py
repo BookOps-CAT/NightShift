@@ -11,6 +11,7 @@ from nightshift.constants import RESOURCE_CATEGORIES
 from nightshift.datastore import (
     Event,
     Library,
+    ResCatByName,
     Resource,
     ResourceCategory,
     RottenApple,
@@ -19,7 +20,6 @@ from nightshift.datastore import (
     WorldcatQuery,
 )
 from nightshift.datastore_transactions import (
-    ResCatByName,
     add_event,
     add_output_file,
     add_resource,

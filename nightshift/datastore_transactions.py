@@ -1,7 +1,6 @@
 """Functions that manage database interactions."""
 
 import os
-from collections import namedtuple
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -16,6 +15,7 @@ from nightshift.datastore import (
     Event,
     Library,
     OutputFile,
+    ResCatByName,
     Resource,
     ResourceCategory,
     RottenApple,
@@ -24,30 +24,6 @@ from nightshift.datastore import (
     WorldcatQuery,
 )
 from nightshift.ns_exceptions import DatabaseInitializationError
-
-ResCatById = namedtuple(
-    "ResCatById",
-    [
-        "name",
-        "sierraBibFormatBpl",
-        "sierraBibFormatNyp",
-        "srcTags2Keep",
-        "dstTags2Delete",
-        "queryDays",
-    ],
-)
-
-ResCatByName = namedtuple(
-    "ResCatByName",
-    [
-        "nid",
-        "sierraBibFormatBpl",
-        "sierraBibFormatNyp",
-        "srcTags2Keep",
-        "dstTags2Delete",
-        "queryDays",
-    ],
-)
 
 
 def get_connection_string() -> str:

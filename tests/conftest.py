@@ -17,6 +17,8 @@ from nightshift.datastore import (
     DatabaseProvider,
     Library,
     OutputFile,
+    ResCatById,
+    ResCatByName,
     Resource,
     ResourceCategory,
     RottenApple,
@@ -24,7 +26,7 @@ from nightshift.datastore import (
     SourceFile,
     WorldcatQuery,
 )
-from nightshift.datastore_transactions import ResCatById, ResCatByName, parse_query_days
+from nightshift.datastore_transactions import parse_query_days
 
 
 class FakeUtcNow(datetime.datetime):
