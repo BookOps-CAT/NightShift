@@ -3,7 +3,7 @@
 import io
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import cached_property
 
@@ -25,6 +25,7 @@ from nightshift.datastore_transactions import (
     delete_resources,
     retrieve_expired_resources,
     retrieve_new_resources,
+    retrieve_open_older_resources,
     retrieve_processed_files,
     retrieve_rotten_apples,
     set_resources_to_expired,
@@ -114,6 +115,17 @@ class Tasks:
                 add_resource(session, resource)
 
             logger.info(f"Ingested {count} records from the file '{handle}")
+
+    def _iter_older_resources(self) -> Iterator[tuple[str, list[Resource]]]:
+        """Yield (category_name, resources) for each category and query window."""
+        for res_category, res_cat_data in self.res_cat.items():
+            for age_min, age_max in res_cat_data.queryDays:
+                with self.db_provider.session_scope() as session:
+                    resources = retrieve_open_older_resources(
+                        session, self.libraryId, res_cat_data.nid, age_min, age_max
+                    )
+                if resources:
+                    yield res_category, resources
 
     def check_resources_sierra_state(self, resources: list[Resource]) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
@@ -216,6 +228,15 @@ class Tasks:
                     update_resource(
                         session, resource.sierraId, resource.libraryId, fullBib=response
                     )
+
+    def check_older_resources(self) -> None:
+        """Check & update status of older resources if changed in Sierra."""
+        for res_category, resources in self._iter_older_resources():
+            self.check_resources_sierra_state(resources)
+            logger.info(
+                f"Checking Sierra status of {len(resources)} {self.library} "
+                f"{res_category} older resources completed."
+            )
 
     def ingest_new_files(self) -> None:
         """Import resources from newly added SFTP files to the database."""

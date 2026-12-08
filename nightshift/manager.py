@@ -59,18 +59,7 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         tasks.process_new_resources()
 
         # check & update status of older resources if changed in Sierra
-        for res_category, res_cat_data in res_cat.items():
-            for age_min, age_max in res_cat_data.queryDays:
-                with db_provider.session_scope() as session:
-                    resources = retrieve_open_older_resources(
-                        session, lib_nid, res_cat_data.nid, age_min, age_max
-                    )
-                if resources:
-                    tasks.check_resources_sierra_state(resources)
-                    logger.info(
-                        f"Checking Sierra status of {len(resources)} {library} "
-                        f"{res_category} older resources completed."
-                    )
+        tasks.check_older_resources()
 
         # search older resources again dropping resources already enhanced or deleted
         for res_category, res_cat_data in res_cat.items():
