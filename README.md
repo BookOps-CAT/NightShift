@@ -14,7 +14,7 @@ More info:
 [Sierra Scheduler configuration](https://github.com/BookOps-CAT/NightShift/blob/main/docs/sierra.md) | [WorldCat record matching](https://github.com/BookOps-CAT/NightShift/blob/main/docs/matching.md) | [Record manipulation](https://github.com/BookOps-CAT/NightShift/blob/main/docs/manipulating.md) | [Sierra loading instructions](https://github.com/BookOps-CAT/NightShift/blob/main/docs/loading.md) 
 
 ## Version
-> 0.6.2
+> 0.7.0
 
 ## Local Installation & Usage
 
@@ -61,7 +61,7 @@ If a good match in WorldCat has been found, the bot manipulates the downloaded f
 If for any reason the execution of the routine is interrupted (API error, etc.), the process can be restarted using `run [local, prod]` command again. The bot will pick up exactly where it left.
 
 ## Changelog
-[0.6.2] - 2026-10-28
+[0.7.0] - 2026-12-8
 ### Added
 + new dependencies:
    + `psycopg[binary]`
@@ -155,4 +155,4 @@ If for any reason the execution of the routine is interrupted (API error, etc.),
 [0.5.0]: https://github.com/BookOps-CAT/NightShift/compare/0.4.0...0.5.0
 [0.6.0]: https://github.com/BookOps-CAT/NightShift/compare/0.5.0...0.6.0
 [0.6.1]: https://github.com/BookOps-CAT/NightShift/compare/0.6.0...0.6.1
-[0.6.2]: https://github.com/BookOps-CAT/NightShift/compare/0.6.1...0.6.2
+[0.7.0]: https://github.com/BookOps-CAT/NightShift/compare/0.6.1...0.7.0
