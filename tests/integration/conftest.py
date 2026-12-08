@@ -6,6 +6,7 @@ import yaml
 from sqlalchemy.exc import IntegrityError
 
 from nightshift import datastore_transactions, manager
+from nightshift.comms.sierra_search_platform import SearchResponse
 from nightshift.comms.storage import Drive
 from nightshift.datastore import WorldcatQuery
 from nightshift.tasks import Tasks
@@ -80,6 +81,9 @@ def mock_unprocessed_files_empty(monkeypatch, mock_drive, mock_transfer_to_drive
 
 @pytest.fixture
 def mock_worldcat_brief_bib_matches(monkeypatch):
+    def null_response(*args, **kwargs):
+        pass
+
     def _patch(*args):
         task_instance = args[0]
         resources = args[1]
@@ -89,12 +93,17 @@ def mock_worldcat_brief_bib_matches(monkeypatch):
                     session, res.sierraId, res.libraryId, oclcMatchNumber=str(n)
                 )
                 instance.queries.append(WorldcatQuery(resourceId=res.nid, match=True))
+        return [(i, WorldcatQuery(resourceId=i.nid, match=True)) for i in resources]
 
     monkeypatch.setattr(Tasks, "_get_worldcat_brief_bib_matches", _patch)
+    monkeypatch.setattr(Tasks, "_add_brief_bib_result_to_db", null_response)
 
 
 @pytest.fixture
-def mock_check_resources_sierra_state_open(monkeypatch):
+def mock_check_resources_sierra_state_open(monkeypatch, mock_platform_response):
+    def null_response(*args, **kwargs):
+        pass
+
     def _patch(*args):
         task_instance = args[0]
         resources = args[1]
@@ -109,12 +118,20 @@ def mock_check_resources_sierra_state_open(monkeypatch):
                     suppressed=False,
                     status="open",
                 )
+        return [
+            (i, SearchResponse(i.sierraId, "nypl", mock_platform_response))
+            for i in resources
+        ]
 
     monkeypatch.setattr(Tasks, "_check_resources_sierra_state", _patch)
+    monkeypatch.setattr(Tasks, "_add_sierra_status_to_db", null_response)
 
 
 @pytest.fixture
 def mock_get_worldcat_full_bibs(monkeypatch):
+    def null_response(*args, **kwargs):
+        pass
+
     def _patch(*args):
         task_instance = args[0]
         resources = args[1]
@@ -147,8 +164,10 @@ def mock_get_worldcat_full_bibs(monkeypatch):
                 datastore_transactions.update_resource(
                     session, res.sierraId, res.libraryId, fullBib=fullBib
                 )
+        return [(i, fullBib) for i in resources]
 
     monkeypatch.setattr(Tasks, "_get_worldcat_full_bibs", _patch)
+    monkeypatch.setattr(Tasks, "_add_full_bib_result_to_db", null_response)
 
 
 @pytest.fixture
