@@ -2,10 +2,10 @@
 
 import io
 import logging
-import os
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import cached_property
+from pathlib import Path
 
 from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform
 from nightshift.comms.storage import Drive, get_credentials
@@ -270,16 +270,7 @@ class Tasks:
         enhanced_resources = []
         skipped_resources = []
 
-        try:
-            os.remove(out_fh)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            logger.error(
-                f"Unable to empty temp file '{out_fh}' before appending MARC "
-                f"records. Error {exc}"
-            )
-            raise
+        Path(out_fh).unlink(missing_ok=True)
 
         for resource in resources:
             logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")

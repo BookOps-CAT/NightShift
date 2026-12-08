@@ -443,19 +443,6 @@ def test_manipulate_and_serialize_bibs_failed(
     assert len(res_list) == 0
 
 
-def test_manipulate_and_serialize_bibs_os_error_on_temp_file_removal(
-    caplog, db_provider, test_data_rich, stub_res_cat_by_name, mock_os_error_on_remove
-):
-    with db_provider.session_scope() as session:
-        resource = session.scalars(select(Resource)).one()
-
-    with pytest.raises(OSError):
-        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks._manipulate_and_serialize_bibs("ebook", [resource])
-
-    assert "Unable to empty temp file 'temp.mrc'" in caplog.text
-
-
 def test_transfer_to_drive(tmpdir, mock_drive, stub_res_cat_by_name):
     base_name = f"{datetime.now().date():%y%m%d}-NYP-ebook"
     tmpfile = tmpdir.join("temp.mrc")
