@@ -3,11 +3,7 @@
 import logging
 
 from nightshift.datastore import DatabaseProvider
-from nightshift.datastore_transactions import (
-    library_by_id,
-    resource_category_by_name,
-    retrieve_open_matched_resources_with_full_bib,
-)
+from nightshift.datastore_transactions import library_by_id, resource_category_by_name
 from nightshift.tasks import MaintenanceTasks, Tasks
 
 logger = logging.getLogger("nightshift")
@@ -66,18 +62,7 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         tasks.download_full_bibs()
 
         # serialize as MARC21 and output to a file of enhanced bibs
-        for res_category, res_cat_data in res_cat.items():
-            with db_provider.session_scope() as session:
-                resources = retrieve_open_matched_resources_with_full_bib(
-                    session, lib_nid, res_cat_data.nid
-                )
-            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
-            if resources:
-                tasks.enhance_and_output_bibs(res_category, resources)
-                logger.info(
-                    f"Enhancement and serialization of {library} {res_category} "
-                    "complete."
-                )
+        tasks.export_enhanced_bibs()
 
 
 def perform_db_maintenance(db_provider: DatabaseProvider) -> None:

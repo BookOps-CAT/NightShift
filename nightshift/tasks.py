@@ -25,6 +25,7 @@ from nightshift.datastore_transactions import (
     delete_resources,
     retrieve_expired_resources,
     retrieve_new_resources,
+    retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
     retrieve_processed_files,
@@ -285,6 +286,21 @@ class Tasks:
                 f"Downloading {len(resources)} {self.library} "
                 "full records from WorldCat completed."
             )
+
+    def export_enhanced_bibs(self) -> None:
+        """Serialize as MARC21 and output to a file of enhanced bibs."""
+        for res_category, res_cat_data in self.res_cat.items():
+            with self.db_provider.session_scope() as session:
+                resources = retrieve_open_matched_resources_with_full_bib(
+                    session, self.libraryId, res_cat_data.nid
+                )
+            # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
+            if resources:
+                self.enhance_and_output_bibs(res_category, resources)
+                logger.info(
+                    f"Enhancement and serialization of {self.library} {res_category} "
+                    "complete."
+                )
 
     def isolate_unprocessed_files(self, drive: Drive) -> list[str]:
         """Find unprocessed files on SFTP drive.
