@@ -11,8 +11,7 @@ from nightshift.bot import config_local_env_variables, configure_database, main,
 
 
 def test_config_local_env_variables(mock_envar_yaml):
-    test_config_file = "nightshift/config/config.yaml.example"
-    config_local_env_variables(config_file=test_config_file)
+    config_local_env_variables(config_file="foo.yaml")
     assert os.environ["POSTGRES_DB"] == "nightshift_test"
 
 
@@ -42,7 +41,7 @@ def test_configure_database_value_error(caplog, mock_db_env, monkeypatch):
 
 
 @pytest.mark.parametrize("arg", ["local", "prod"])
-def test_run(caplog, mock_db_env, mock_manager, arg):
+def test_run(caplog, mock_manager, arg):
     run(env=arg)
 
     assert f"Launching {arg} NightShift..." in caplog.text

@@ -44,7 +44,6 @@ def test_check_resources_sierra_state_nyp_platform(
     db_provider,
     test_data_rich,
     stub_res_cat_by_name,
-    mock_env_vars,
     mock_token,
     mock_platform_response,
 ):
@@ -75,7 +74,6 @@ def test_check_resources_sierra_state_nyp_platform_deleted_record(
     db_provider,
     test_data_rich,
     stub_res_cat_by_name,
-    mock_env_vars,
     mock_token,
     mock_platform_deleted_record,
 ):
@@ -103,7 +101,7 @@ def test_check_resources_sierra_state_nyp_platform_deleted_record(
 
 
 def test_check_resources_sierra_state_bpl_solr(
-    db_provider, test_data_rich, stub_res_cat_by_name, mock_env_vars, mock_solr_response
+    db_provider, test_data_rich, stub_res_cat_by_name, mock_solr_response
 ):
     with db_provider.session_scope() as session:
         stub_resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -120,11 +118,7 @@ def test_check_resources_sierra_state_bpl_solr(
 
 
 def test_check_resources_sierra_state_bpl_solr_no_record(
-    db_provider,
-    test_data_rich,
-    stub_res_cat_by_name,
-    mock_env_vars,
-    mock_solr_record_not_found,
+    db_provider, test_data_rich, stub_res_cat_by_name, mock_solr_record_not_found
 ):
     with db_provider.session_scope() as session:
         resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -191,7 +185,6 @@ def test_get_worldcat_brief_bib_matches_success(
     db_provider,
     test_data_core,
     stub_res_cat_by_name,
-    mock_env_vars,
     mock_token,
     mock_worldcat_response,
 ):
@@ -243,7 +236,6 @@ def test_get_worldcat_brief_bib_matches_failed(
     db_provider,
     test_data_core,
     stub_res_cat_by_name,
-    mock_env_vars,
     mock_token,
     mock_worldcat_response_no_matches,
 ):
@@ -293,7 +285,6 @@ def test_get_worldcat_full_bibs(
     db_provider,
     test_data_core,
     stub_res_cat_by_name,
-    mock_env_vars,
     mock_token,
     mock_worldcat_response,
 ):

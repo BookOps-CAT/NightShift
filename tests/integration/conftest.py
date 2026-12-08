@@ -25,7 +25,10 @@ def mock_init_db(monkeypatch, db_provider):
 
 
 @pytest.fixture
-def mock_envar_yaml(monkeypatch, mock_db_env):
+def mock_envar_yaml(monkeypatch, mock_db_env, mocker):
+    mock_read = mocker.mock_open(read_data=b"")
+    mocker.patch("nightshift.bot.open", mock_read)
+
     def mock_data(*args, **kwargs):
         return {}
 
@@ -41,7 +44,7 @@ def mock_db_integrity_error(monkeypatch, mock_db_env):
 
 
 @pytest.fixture
-def mock_manager(monkeypatch):
+def mock_manager(monkeypatch, mock_db_env):
     def null_return(*args, **kwargs):
         pass
 

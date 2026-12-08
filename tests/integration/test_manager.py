@@ -36,7 +36,6 @@ class TestProcessResourcesMocked:
     def test_older_resources(
         self,
         test_data_rich,
-        mock_env_vars,
         mock_drive,
         stub_resource,
         mock_drive_unprocessed_files_empty,

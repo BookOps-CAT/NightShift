@@ -243,7 +243,7 @@ class MockFile:
 
 
 @pytest.fixture
-def mock_drive(monkeypatch, mocker, mock_env_vars):
+def mock_drive(monkeypatch, mocker):
     mock_obj = mocker.MagicMock()
 
     def mock_file(*args, **kwargs):
@@ -408,7 +408,7 @@ def mock_worldcat_session_error(monkeypatch):
 
 
 @pytest.fixture
-def stub_worldcat_session(mock_env_vars, mock_token, mock_worldcat_response):
+def stub_worldcat_session(mock_token, mock_worldcat_response):
     with Worldcat("NYP") as session:
         yield session
 
