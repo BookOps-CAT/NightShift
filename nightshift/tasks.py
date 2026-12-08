@@ -140,6 +140,13 @@ class Tasks:
 
             logger.info(f"Ingested {count} records from the file '{handle}")
 
+    def _add_full_bib_result_to_db(self, resource: Resource, response: bytes) -> None:
+        """Persist a single WorldCat full bib record to the db."""
+        with self.db_provider.session_scope() as session:
+            update_resource(
+                session, resource.sierraId, resource.libraryId, fullBib=response
+            )
+
     def _add_sierra_status_to_db(
         self, resource: Resource, response: SearchResponse
     ) -> None:
@@ -243,18 +250,19 @@ class Tasks:
                 out.append((resource, response))
         return out
 
-    def _get_worldcat_full_bibs(self, resources: list[Resource]) -> None:
+    def _get_worldcat_full_bibs(
+        self, resources: list[Resource]
+    ) -> list[tuple[Resource, bytes]]:
         """Retrieve full bib records from MetadataAPI and save responses to the db."""
         logger.info(
             f"Downloading full records from WorldCat for {len(resources)} resources."
         )
+        out = []
         with Worldcat(self.library) as worldcat:
             results = worldcat.get_full_bibs(resources)
             for resource, response in results:
-                with self.db_provider.session_scope() as session:
-                    update_resource(
-                        session, resource.sierraId, resource.libraryId, fullBib=response
-                    )
+                out.append((resource, response))
+        return out
 
     def _isolate_unprocessed_files(
         self, remote_files: list[str], proc_files: list[str]
@@ -424,7 +432,9 @@ class Tasks:
                 session, self.libraryId
             )
         if resources:
-            self._get_worldcat_full_bibs(resources)
+            matches = self._get_worldcat_full_bibs(resources)
+            for resource, response in matches:
+                self._add_full_bib_result_to_db(resource, response)
             logger.info(
                 f"Downloading {len(resources)} {self.library} "
                 "full records from WorldCat completed."

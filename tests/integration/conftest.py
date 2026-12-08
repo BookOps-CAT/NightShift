@@ -129,6 +129,9 @@ def mock_check_resources_sierra_state_open(monkeypatch, mock_platform_response):
 
 @pytest.fixture
 def mock_get_worldcat_full_bibs(monkeypatch):
+    def null_response(*args, **kwargs):
+        pass
+
     def _patch(*args):
         task_instance = args[0]
         resources = args[1]
@@ -161,8 +164,10 @@ def mock_get_worldcat_full_bibs(monkeypatch):
                 datastore_transactions.update_resource(
                     session, res.sierraId, res.libraryId, fullBib=fullBib
                 )
+        return [(i, fullBib) for i in resources]
 
     monkeypatch.setattr(Tasks, "_get_worldcat_full_bibs", _patch)
+    monkeypatch.setattr(Tasks, "_add_full_bib_result_to_db", null_response)
 
 
 @pytest.fixture
