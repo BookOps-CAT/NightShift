@@ -34,7 +34,7 @@ from nightshift.datastore_transactions import (
     resource_category_by_name,
     retrieve_expired_resources,
     retrieve_new_resources,
-    retrieve_open_matched_resources_with_full_bib_obtained,
+    retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
     retrieve_processed_files,
@@ -426,7 +426,7 @@ def test_retrieve_expired_resources(
         pytest.param(2, 1, "open", b"<foo>spam</foo>", [1, 2], id="found 2 matches"),
     ],
 )
-def test_retrieve_open_matched_resources_with_full_bib_obtained(
+def test_retrieve_open_matched_resources_with_full_bib(
     db_provider,
     test_data_core,
     library_id,
@@ -465,7 +465,7 @@ def test_retrieve_open_matched_resources_with_full_bib_obtained(
         )
 
     with db_provider.session_scope() as session:
-        res = retrieve_open_matched_resources_with_full_bib_obtained(
+        res = retrieve_open_matched_resources_with_full_bib(
             session, library_id, resource_cat_id
         )
         assert [r.nid for r in res] == expectation

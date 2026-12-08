@@ -444,7 +444,7 @@ def retrieve_open_matched_resources_without_full_bib(
     return list(session.scalars(resources).all())
 
 
-def retrieve_open_matched_resources_with_full_bib_obtained(
+def retrieve_open_matched_resources_with_full_bib(
     session: Session, libraryId: int, resourceCategoryId: int
 ) -> list[Resource]:
     """Retrieve resources that include MARC XML with full bib.

@@ -10,7 +10,7 @@ from nightshift.datastore_transactions import (
     resource_category_by_name,
     retrieve_expired_resources,
     retrieve_new_resources,
-    retrieve_open_matched_resources_with_full_bib_obtained,
+    retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
     set_resources_to_expired,
@@ -116,7 +116,7 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         # serialize as MARC21 and output to a file of enhanced bibs
         for res_category, res_cat_data in res_cat.items():
             with db_provider.session_scope() as session:
-                resources = retrieve_open_matched_resources_with_full_bib_obtained(
+                resources = retrieve_open_matched_resources_with_full_bib(
                     session, lib_nid, res_cat_data.nid
                 )
             # manipulate Worldcat bibs, serialize to MARC21 and save to SFTP
