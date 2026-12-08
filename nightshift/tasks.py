@@ -328,7 +328,7 @@ class Tasks:
             return drive.output_file(src_file, remote_file_name_base)
 
     def _update_status_to_upgraded(
-        self, out_file_handle: str | None, resources: list[Resource]
+        self, out_file_handle: str, resources: list[Resource]
     ) -> None:
         """Upgrade status to "bot_enhanced" for given resources and record file id.
 
@@ -340,13 +340,6 @@ class Tasks:
                                             instances
 
         """
-        if out_file_handle is None:
-            logger.info(
-                "Skipping resources enhancement status update. "
-                "No SFTP output file this time."
-            )
-            return
-
         logger.info(f"Updating {len(resources)} resources status to 'bot_enhanced'.")
 
         with self.db_provider.session_scope() as session:
