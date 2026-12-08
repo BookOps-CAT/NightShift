@@ -8,7 +8,6 @@ from nightshift.datastore_transactions import (
     resource_category_by_name,
     retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
-    retrieve_open_older_resources,
 )
 from nightshift.tasks import MaintenanceTasks, Tasks
 
@@ -62,19 +61,7 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         tasks.check_older_resources()
 
         # search older resources again dropping resources already enhanced or deleted
-        for res_category, res_cat_data in res_cat.items():
-            for age_min, age_max in res_cat_data.queryDays:
-                with db_provider.session_scope() as session:
-                    resources = retrieve_open_older_resources(
-                        session, lib_nid, res_cat_data.nid, age_min, age_max
-                    )
-                # perform WorldCat searches for open older resources
-                if resources:
-                    tasks.get_worldcat_brief_bib_matches(resources)
-                    logger.info(
-                        f"Obtaining WorldCat matches for {len(resources)} "
-                        f"{library} {res_category} older resources completed."
-                    )
+        tasks.process_older_resources()
 
         # perform download of full records for matched resources
         with db_provider.session_scope() as session:

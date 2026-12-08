@@ -262,6 +262,16 @@ class Tasks:
                 "new resources completed."
             )
 
+    def process_older_resources(self) -> None:
+        """Search older resources again dropping enhanced or deleted resources."""
+        for res_category, resources in self._iter_older_resources():
+            # perform WorldCat searches for open older resources
+            self.get_worldcat_brief_bib_matches(resources)
+            logger.info(
+                f"Obtaining WorldCat matches for {len(resources)} "
+                f"{self.library} {res_category} older resources completed."
+            )
+
     def isolate_unprocessed_files(self, drive: Drive) -> list[str]:
         """Find unprocessed files on SFTP drive.
 
