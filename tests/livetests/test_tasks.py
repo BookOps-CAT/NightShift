@@ -22,7 +22,7 @@ def test_get_worldcat_brief_bib_matches_success(
     resources = test_session.query(Resource).filter_by(nid=1).all()
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
+    tasks._get_worldcat_brief_bib_matches(resources)
 
     res = test_session.query(Resource).filter_by(nid=1).all()[0]
     query_record = res.queries[1]
@@ -52,7 +52,7 @@ def test_get_worldcat_brief_bib_matches_failure(
     assert len(resources) == 1
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
+    tasks._get_worldcat_brief_bib_matches(resources)
 
     res = test_session.query(Resource).filter_by(nid=1).one()
     assert res.oclcMatchNumber is None
@@ -79,7 +79,7 @@ def test_get_worldcat_full_bibs(
     assert len(resources) == 1
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_full_bibs(resources)
+    tasks._get_worldcat_full_bibs(resources)
 
     res = test_session.query(Resource).filter_by(nid=1).one()
     assert isinstance(res.fullBib, bytes)

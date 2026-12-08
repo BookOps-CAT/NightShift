@@ -58,7 +58,7 @@ def mock_drive_unprocessed_files(monkeypatch):
             return ["NYP-bar-pout.mrc"]
         return []
 
-    monkeypatch.setattr(Tasks, "isolate_unprocessed_files", _files)
+    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def mock_drive_unprocessed_files_empty(monkeypatch):
     def _files(*args):
         return []
 
-    monkeypatch.setattr(Tasks, "isolate_unprocessed_files", _files)
+    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def mock_worldcat_brief_bib_matches(monkeypatch):
                 )
                 instance.queries.append(WorldcatQuery(resourceId=res.nid, match=True))
 
-    monkeypatch.setattr(Tasks, "get_worldcat_brief_bib_matches", _patch)
+    monkeypatch.setattr(Tasks, "_get_worldcat_brief_bib_matches", _patch)
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ def mock_check_resources_sierra_state_open(monkeypatch):
                     status="open",
                 )
 
-    monkeypatch.setattr(Tasks, "check_resources_sierra_state", _patch)
+    monkeypatch.setattr(Tasks, "_check_resources_sierra_state", _patch)
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ def mock_get_worldcat_full_bibs(monkeypatch):
                     session, res.sierraId, res.libraryId, fullBib=fullBib
                 )
 
-    monkeypatch.setattr(Tasks, "get_worldcat_full_bibs", _patch)
+    monkeypatch.setattr(Tasks, "_get_worldcat_full_bibs", _patch)
 
 
 @pytest.fixture
@@ -161,7 +161,7 @@ def mock_transfer_to_drive(monkeypatch):
         res_cat = args[1]
         return f"{today:%y%m%d}-{library}-{res_cat}.mrc"
 
-    monkeypatch.setattr(Tasks, "transfer_to_drive", _patch)
+    monkeypatch.setattr(Tasks, "_transfer_to_drive", _patch)
 
     yield
 

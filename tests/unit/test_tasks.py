@@ -54,7 +54,7 @@ def test_check_resources_sierra_state_nyp_platform(
         stub_resource.status = "open"
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
+    tasks._check_resources_sierra_state([stub_resource])
 
     with db_provider.session_scope() as session:
         resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -85,7 +85,7 @@ def test_check_resources_sierra_state_nyp_platform_deleted_record(
         stub_resource.status = "open"
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
+    tasks._check_resources_sierra_state([stub_resource])
 
     with db_provider.session_scope() as session:
         resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -111,7 +111,7 @@ def test_check_resources_sierra_state_bpl_solr(
         stub_resource.status = "open"
 
     tasks = Tasks(db_provider, "BPL", 2, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
+    tasks._check_resources_sierra_state([stub_resource])
 
     with db_provider.session_scope() as session:
         resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -132,7 +132,7 @@ def test_check_resources_sierra_state_bpl_solr_no_record(
         resource.status = "open"
 
     tasks = Tasks(db_provider, "BPL", 2, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([resource])
+    tasks._check_resources_sierra_state([resource])
 
     with db_provider.session_scope() as session:
         resource = session.scalars(select(Resource).filter_by(nid=1)).one()
@@ -151,7 +151,7 @@ def test_check_resources_sierra_state_bpl_solr_no_record(
 def test_check_resources_sierra_state_invalid_library_arg(caplog):
     with pytest.raises(ValueError):
         tasks = Tasks(None, "QPL", 3, {})
-        tasks.check_resources_sierra_state([])
+        tasks._check_resources_sierra_state([])
 
     assert (
         "Invalid library argument passed: 'QPL'. Must be 'NYP' or 'BPL'" in caplog.text
@@ -168,7 +168,7 @@ def test_enhance_and_output_bibs(
         )
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.enhance_and_output_bibs("ebook", resources)
+    tasks._enhance_and_output_bibs("ebook", resources)
 
     assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
 
@@ -214,7 +214,7 @@ def test_get_worldcat_brief_bib_matches_success(
         resources = list(session.scalars(select(Resource).filter_by(nid=1)).all())
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
+    tasks._get_worldcat_brief_bib_matches(resources)
 
     with db_provider.session_scope() as session:
         res = session.scalars(select(Resource).filter_by(nid=1)).first()
@@ -266,7 +266,7 @@ def test_get_worldcat_brief_bib_matches_failed(
         resources = list(session.scalars(select(Resource).filter_by(nid=1)).all())
 
     tasks = Tasks(db_provider, library, library_id, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
+    tasks._get_worldcat_brief_bib_matches(resources)
 
     with db_provider.session_scope() as session:
         res = session.scalars(select(Resource).filter_by(nid=1)).first()
@@ -317,7 +317,7 @@ def test_get_worldcat_full_bibs(
         resources = list(session.scalars(select(Resource).filter_by(nid=1)).all())
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_full_bibs(resources)
+    tasks._get_worldcat_full_bibs(resources)
 
     with db_provider.session_scope() as session:
         res = session.scalars(select(Resource).filter_by(nid=1)).first()
@@ -375,7 +375,7 @@ def test_isolate_unprocessed_files(
 ):
     tasks = Tasks(db_provider, library, lib_id, stub_res_cat_by_name)
     with Drive(*get_credentials()) as drive:
-        results = tasks.isolate_unprocessed_files(drive)
+        results = tasks._isolate_unprocessed_files(drive)
     assert log_snippet in caplog.text
     assert results == expected_files
 
@@ -387,7 +387,7 @@ def test_manipulate_and_serialize_bibs_default_outfile(
         resources = list(session.scalars(select(Resource)).all())
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    file, res_list = tasks.manipulate_and_serialize_bibs("ebook", resources)
+    file, res_list = tasks._manipulate_and_serialize_bibs("ebook", resources)
     assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
     assert "Enhanced and serialized 1 and skipped 0 NYP ebook record(s)." in caplog.text
     assert file == "temp.mrc"
@@ -409,7 +409,7 @@ def test_manipulate_and_serialize_bibs_custom_outfile(
         resources = list(session.scalars(select(Resource)).all())
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    file, res_list = tasks.manipulate_and_serialize_bibs(
+    file, res_list = tasks._manipulate_and_serialize_bibs(
         "ebook", resources, str(outfile)
     )
 
@@ -436,7 +436,7 @@ def test_manipulate_and_serialize_bibs_failed(
         resource.resourceCategoryId = 5
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    file, res_list = tasks.manipulate_and_serialize_bibs("ebook", [resource])
+    file, res_list = tasks._manipulate_and_serialize_bibs("ebook", [resource])
 
     assert "NYP b11111111a enhancement incomplete. Skipping." in caplog.text
     assert file is None
@@ -451,7 +451,7 @@ def test_manipulate_and_serialize_bibs_os_error_on_temp_file_removal(
 
     with pytest.raises(OSError):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.manipulate_and_serialize_bibs("ebook", [resource])
+        tasks._manipulate_and_serialize_bibs("ebook", [resource])
 
     assert "Unable to empty temp file 'temp.mrc'" in caplog.text
 
@@ -461,7 +461,7 @@ def test_transfer_to_drive(tmpdir, mock_drive, stub_res_cat_by_name):
     tmpfile = tmpdir.join("temp.mrc")
     tmpfile.write("spam")
     tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-    res = tasks.transfer_to_drive("ebook", str(tmpfile))
+    res = tasks._transfer_to_drive("ebook", str(tmpfile))
     assert res == f"{base_name}-01.mrc" or res is not None
 
 
@@ -469,7 +469,7 @@ def test_transfer_to_drive_temp_file_not_created(
     caplog, mock_drive, stub_res_cat_by_name
 ):
     tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-    remote_file = tasks.transfer_to_drive("ebook", None)
+    remote_file = tasks._transfer_to_drive("ebook", None)
     assert remote_file is None
     assert "No source file to output to SFTP" in caplog.text
 
@@ -481,7 +481,7 @@ def test_update_status_to_upgraded(
         resources = list(session.scalars(select(Resource)).all())
 
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.update_status_to_upgraded("foo3.mrc", resources)
+    tasks._update_status_to_upgraded("foo3.mrc", resources)
 
     assert "Updating 1 resources status to 'bot_enhanced'." in caplog.text
 
@@ -514,7 +514,7 @@ def test_update_status_to_upgraded_no_new_file(
     caplog, db_provider, stub_res_cat_by_name
 ):
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks.update_status_to_upgraded(None, [])
+    tasks._update_status_to_upgraded(None, [])
     assert (
         "Skipping resources enhancement status update. No SFTP output file this time."
         in caplog.text
