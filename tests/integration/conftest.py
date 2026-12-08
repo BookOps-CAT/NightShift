@@ -1,5 +1,4 @@
 import datetime
-import os
 from io import BytesIO
 
 import pytest
@@ -53,7 +52,7 @@ def mock_manager(monkeypatch, mock_db_env):
 
 
 @pytest.fixture
-def mock_drive_unprocessed_files(monkeypatch):
+def mock_unprocessed_files(monkeypatch, mock_drive, mock_transfer_to_drive):
     """Mocks workflow only for NYP."""
 
     def _files(*args):
@@ -61,26 +60,22 @@ def mock_drive_unprocessed_files(monkeypatch):
             return ["NYP-bar-pout.mrc"]
         return []
 
-    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
-
-
-@pytest.fixture
-def mock_drive_unprocessed_files_empty(monkeypatch):
-    def _files(*args):
-        return []
-
-    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
-
-
-@pytest.fixture
-def mock_drive_fetch_file(monkeypatch):
     def _fetch(*args):
         with open("tests/nyp-ebook-sample.mrc", "rb") as test_file:
             data = test_file.read()
             marc_target = BytesIO(data)
             return marc_target
 
+    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
     monkeypatch.setattr(Drive, "fetch_file", _fetch)
+
+
+@pytest.fixture
+def mock_unprocessed_files_empty(monkeypatch, mock_drive, mock_transfer_to_drive):
+    def _files(*args):
+        return []
+
+    monkeypatch.setattr(Tasks, "_isolate_unprocessed_files", _files)
 
 
 @pytest.fixture
@@ -165,10 +160,3 @@ def mock_transfer_to_drive(monkeypatch):
         return f"{today:%y%m%d}-{library}-{res_cat}.mrc"
 
     monkeypatch.setattr(Tasks, "_transfer_to_drive", _patch)
-
-    yield
-
-    try:
-        os.remove("temp.mrc")
-    except OSError:
-        pass
