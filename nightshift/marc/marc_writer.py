@@ -1,26 +1,21 @@
-# -*- coding: utf-8 -*-
+"""Manipulate and serialize Worldcat responses to MARC21."""
 
-"""
-This module provides methods for manipulation and serialization of Worldcat responses
-into MARC21.
-"""
 import logging
 import pickle
+from io import BytesIO
 
-from pymarc import Field, Subfield
+from bookops_marc import Bib
+from bookops_marc.models import OclcNumber
+from pymarc import Field, Indicators, Subfield, parse_xml_to_array
 
 from .. import __title__, __version__
-from ..datastore import Resource
-from ..datastore_transactions import ResCatById
-from .marc_parser import worldcat_response_to_bib
-
+from ..datastore import ResCatById, Resource
 
 logger = logging.getLogger("nightshift")
 
 
 class BibEnhancer:
-    """
-    A class used for upgrading MARC records.
+    """A class used for upgrading MARC records.
 
     To initiate the class pass `nightshift.datastore.Resource` instance that
     was updated with WorldCat MARC XML record.
@@ -51,9 +46,7 @@ class BibEnhancer:
         library: str,
         resource_categories: dict[int, ResCatById],
     ) -> None:
-        """
-        Initiates BibEnhancer by parsing WorldCat MARC XML byte string received
-        from MetadataAPI service.
+        """Initiate BibEnhancer and parse MARC XML received from MetadataAPI service.
 
         Args:
             resource:                       `datastore.Resource` instance
@@ -64,24 +57,74 @@ class BibEnhancer:
 
         Raises:
             TypeError
+
         """
+        self.data: dict[str, dict[str, dict[str, str]]] = {
+            "BPL": {
+                "tags": {
+                    "initials_tag": "947",
+                    "sierra_id_tag": "907",
+                    "call_tag": "099",
+                },
+                "values": {
+                    "default_loc": "bn=elres",
+                    "bib_format_attr": "sierraBibFormatBpl",
+                    "ebook": "eBOOK",
+                    "eaudio": "eAUDIO",
+                    "evideo": "eVIDEO",
+                },
+            },
+            "NYP": {
+                "tags": {
+                    "initials_tag": "901",
+                    "sierra_id_tag": "945",
+                    "call_tag": "091",
+                },
+                "values": {
+                    "default_loc": "bn=ia",
+                    "bib_format_attr": "sierraBibFormatNyp",
+                    "ebook": "eNYPL Book",
+                    "eaudio": "eNYPL Audio",
+                    "evideo": "eNYPL Video",
+                },
+            },
+        }
         self.resource = resource
         self.library = library
-        self._res_cat = resource_categories
+        self.res_cat = resource_categories.get(self.resource.resourceCategoryId)
 
-        logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
+        self.bib = self.worldcat_response_to_bib(resource.fullBib)
 
-        self.bib = worldcat_response_to_bib(resource.fullBib, self.library)
+    @property
+    def tags(self) -> dict[str, str]:
+        """MARC tags to be used during MARC serialization. Based on library code."""
+        tags = {}
+        if self.library in self.data:
+            tags.update(self.data[self.library]["tags"])
+        return tags
+
+    @property
+    def values(self) -> dict[str, str]:
+        """MARC values to be used during MARC serialization. Based on library code."""
+        values = {}
+        if self.library in self.data:
+            values.update(self.data[self.library]["values"])
+        return values
+
+    def is_acceptable(self) -> bool:
+        """Check if full Worldcat record meets required criteria.
+
+        Determines if the record meets minimum criteria and if a valid call number
+        can be constructed.
+        """
+        return self._meets_minimum_criteria() and self._add_call_number()
 
     def manipulate(self) -> None:
-        """
-        Manipulates WorldCat record according to `nightshift.constants` module
-        specs.
+        """Manipulate WorldCat record according to `nightshift.constants` module specs.
 
-        Full manipulation happens only if records meets minimum requirements and
+        Full record manipulation happens only if records meets minimum requirements and
         a call number can be constructed.
         """
-
         # delete unwanted MARC tags
         self._purge_tags()
 
@@ -92,12 +135,12 @@ class BibEnhancer:
         self._remove_eresource_vendors()
 
         # if does not meet criteria delete Worldcat bib
-        if not self._is_acceptable():
+        if not self.is_acceptable():
             logger.info(
                 f"Worldcat record # {self.resource.oclcMatchNumber} is rejected. "
                 "Does not meet minimum requirements."
             )
-            self.bib = None
+            return
         else:
             logger.info(
                 f"Worldcat record # {self.resource.oclcMatchNumber} is acceptable. "
@@ -124,72 +167,70 @@ class BibEnhancer:
                 self._digits_only_in_tag_001()
 
     def save2file(self, file_path: str = "temp.mrc") -> None:
-        """
-        Appends bib as MARC21 to a temporary dump file.
+        """Append bib as MARC21 to a temporary file.
 
         Args:
             file_path:                    path of the file to output records
 
         Raises:
             OSError
+
         """
-        if self.bib is not None:
-            try:
-                with open(file_path, "ab") as out:
-                    out.write(self.bib.as_marc())
-                    logger.debug(
-                        f"Saving to file {self.library} record "
-                        f"b{self.resource.sierraId}a."
-                    )
-            except OSError as exc:
-                logger.error(f"Unable to save record to a temp file. Error {exc}.")
-                raise
+        try:
+            with open(file_path, "ab") as out:
+                out.write(self.bib.as_marc())
+                logger.debug(
+                    f"Saving to file {self.library} record b{self.resource.sierraId}a."
+                )
+        except OSError as exc:
+            logger.error(f"Unable to save record to a temp file. Error {exc}.")
+            raise
+
+    def worldcat_response_to_bib(self, response: bytes | None) -> Bib:
+        """Convert MetadataApi responses into `bookops_marc.Bib` objects.
+
+        Args:
+            response:                           MARC XML in binary format
+        Returns:
+            `bookops_marc.bib.Bib` instance
+
+        Raises:
+            TypeError
+
+        """
+        logger.debug("Converting Worldcat response to bookops-marc Bib object.")
+        if not isinstance(response, bytes):
+            logger.error(
+                f"Invalid MARC data format: {type(response).__name__}. "
+                "Not able to convert to bookops-marc Bib object."
+            )
+            raise TypeError("Invalid MARC data format. Must be bytes.")
         else:
-            logger.warning("No pymarc object to serialize to MARC21.")
+            data = BytesIO(response)
+            pymarc_record = parse_xml_to_array(data)[0]
+            bib = Bib.pymarc_record_to_local_bib(pymarc_record, self.library)
+            return bib
 
     def _add_call_number(self) -> bool:
-        """
-        Adds a call number MARC tag specific to resource category and each library.
+        """Add a call number MARC tag specific to resource category and each library.
 
         !!Creation of call numbers will be moved to a separate module or even package
         when print materials will be incorporated into the process (due to complexity)!!
 
         Returns:
             bool
+
         """
-        try:
-            resource_cat = self._res_cat[self.resource.resourceCategoryId].name
-        except KeyError:
-            resource_cat = None
+        resource_cat = getattr(self.res_cat, "name", "")
 
-        if self.library == "NYP":
-            tag = "091"
-            if resource_cat == "ebook":
-                value = "eNYPL Book"
-            elif resource_cat == "eaudio":
-                value = "eNYPL Audio"
-            elif resource_cat == "evideo":
-                value = "eNYPL Video"
-            else:
-                value = None
-
-        elif self.library == "BPL":
-            tag = "099"
-            if resource_cat == "ebook":
-                value = "eBOOK"
-            elif resource_cat == "eaudio":
-                value = "eAUDIO"
-            elif resource_cat == "evideo":
-                value = "eVIDEO"
-            else:
-                value = None
-        else:
-            tag = None
-            value = None
+        tag = self.tags.get("call_tag")
+        value = self.values.get(resource_cat)
 
         if tag and value:
             call_number = Field(
-                tag=tag, indicators=[" ", " "], subfields=[Subfield("a", value)]
+                tag=tag,
+                indicators=Indicators(" ", " "),
+                subfields=[Subfield("a", value)],
             )
             self.bib.add_field(call_number)
             logger.debug(
@@ -205,9 +246,7 @@ class BibEnhancer:
             return False
 
     def _add_command_tag(self) -> None:
-        """
-        Adds Sierra's command MARC tag (949) specific to resource category and
-        each library.
+        """Add Sierra's command MARC tag (949) based on resource category and library.
 
         Includes commands for matching Sierra bib # (ov=) Sierra bib format (b2=), and
         optional suppression (b2=) code.
@@ -215,15 +254,7 @@ class BibEnhancer:
         commands = []
 
         # Sierra bib format
-        if self.library == "NYP":
-            sierra_format_code = self._res_cat[
-                self.resource.resourceCategoryId
-            ].sierraBibFormatNyp
-        elif self.library == "BPL":
-            sierra_format_code = self._res_cat[
-                self.resource.resourceCategoryId
-            ].sierraBibFormatBpl
-
+        sierra_format_code = getattr(self.res_cat, self.values["bib_format_attr"])
         commands.append(f"b2={sierra_format_code}")
 
         # Sierra suppression code
@@ -231,20 +262,15 @@ class BibEnhancer:
             commands.append("b3=n")
 
         # set default location
-        if self.library == "NYP":
-            commands.append("bn=ia")
-        elif self.library == "BPL":
-            commands.append("bn=elres")
+        commands.append(self.values["default_loc"])
 
         command_str = ";".join(commands)
 
         # add command to bib
         command_tag = Field(
             tag="949",
-            indicators=[" ", " "],
-            subfields=[
-                Subfield("a", f"*{command_str};"),
-            ],
+            indicators=Indicators(" ", " "),
+            subfields=[Subfield("a", f"*{command_str};")],
         )
         self.bib.add_field(command_tag)
         logger.debug(
@@ -253,69 +279,60 @@ class BibEnhancer:
         )
 
     def _clean_up_genre_tags(self) -> None:
-        """
-        Adds genre tags to e-resources.
-        """
-        try:
-            resource_cat = self._res_cat[self.resource.resourceCategoryId].name
-        except KeyError:
-            resource_cat = None
+        """Add genre tags to e-resource records."""
+        resource_cat = getattr(self.res_cat, "name", None)
 
         if resource_cat == "ebook":
-            for field in self.bib.subjects:
-                if "electronic books" in field.value().lower():
-                    self.bib.remove_field(field)
+            self._clean_up_ebook_genre_tags()
 
-        elif resource_cat == "eaudio":
+        if resource_cat == "eaudio":
+            self._clean_up_eaudio_genre_tags()
 
-            # 'Audiobooks' term
-            # remove electronic audiobooks
-            for field in self.bib.subjects:
-                if "electronic audiobooks" in field.value().lower():
-                    self.bib.remove_field(field)
+        if resource_cat == "evideo":
+            self._clean_up_evideo_genre_tags()
 
-            # but keep lcgft audiobooks
-            found = False
-            for field in self.bib.subjects:
-                if "audiobooks." in field.value().lower():
-                    found = True
-                    break
-            if not found:
-                self.bib.add_field(
-                    Field(
-                        tag="655",
-                        indicators=[" ", "7"],
-                        subfields=[
-                            Subfield("a", "Audiobooks."),
-                            Subfield("2", "lcgft"),
-                        ],
-                    )
-                )
-                logger.debug("Added 'Audiobooks' LCGFT genre to 655 tag.")
+    def _clean_up_ebook_genre_tags(self) -> None:
+        """Remove unused ebook genre tags."""
+        for field in self.bib.subjects:
+            if "electronic books" in field.value().lower():
+                self.bib.remove_field(field)
 
-        elif resource_cat == "evideo":
-            found = False
-            for field in self.bib.subjects:
-                if "internet videos." in field.value().lower():
-                    found = True
-                    break
-            if not found:
-                self.bib.add_field(
-                    Field(
-                        tag="655",
-                        indicators=[" ", "7"],
-                        subfields=[
-                            Subfield("a", "Internet videos."),
-                            Subfield("2", "lcgft"),
-                        ],
-                    )
-                )
-                logger.debug("Added 'Internet videos' LCGFT genre to 655 tag.")
+    def _clean_up_eaudio_genre_tags(self) -> None:
+        """Ensure eaudio records contain correct genre tags."""
+        # remove electronic audiobooks
+        for field in self.bib.subjects:
+            if "electronic audiobooks" in field.value().lower():
+                self.bib.remove_field(field)
+
+        # but keep lcgft audiobooks
+        for field in self.bib.subjects:
+            if "audiobooks." in field.value().lower():
+                return
+        self.bib.add_field(
+            Field(
+                tag="655",
+                indicators=Indicators(" ", "7"),
+                subfields=[Subfield("a", "Audiobooks."), Subfield("2", "lcgft")],
+            )
+        )
+        logger.debug("Added 'Audiobooks' LCGFT genre to 655 tag.")
+
+    def _clean_up_evideo_genre_tags(self) -> None:
+        """Add appropriate genre tags for evideo records."""
+        for field in self.bib.subjects:
+            if "internet videos." in field.value().lower():
+                return
+        self.bib.add_field(
+            Field(
+                tag="655",
+                indicators=Indicators(" ", "7"),
+                subfields=[Subfield("a", "Internet videos."), Subfield("2", "lcgft")],
+            )
+        )
+        logger.debug("Added 'Internet videos' LCGFT genre to 655 tag.")
 
     def _add_local_tags(self) -> None:
-        """
-        Adds local tags to the WorldCat bib.
-        """
+        """Add local tags to the WorldCat bib."""
         if self.resource.srcFieldsToKeep:
             tags2keep = pickle.loads(self.resource.srcFieldsToKeep)
             fields = []
@@ -333,20 +350,13 @@ class BibEnhancer:
             )
 
     def _add_initials_tag(self) -> None:
-        """
-        Marks records as produced by the NightShift bot.
-        """
-        if self.library == "NYP":
-            tag = "901"
-        elif self.library == "BPL":
-            tag = "947"
-        else:
-            return
+        """Mark records as produced by the NightShift bot."""
+        tag = self.tags["initials_tag"]
 
         self.bib.add_field(
             Field(
                 tag=tag,
-                indicators=[" ", " "],
+                indicators=Indicators(" ", " "),
                 subfields=[Subfield("a", f"{__title__}/{__version__}")],
             )
         )
@@ -355,46 +365,24 @@ class BibEnhancer:
         )
 
     def _add_sierraId(self) -> None:
-        """
-        Adds 907 (BPL) or 945 (NYP) tag to manipulated MARC record for
-        matching/overlaying purposes.
-        """
-        if self.library == "NYP":
-            overlay_tag = "945"
-        elif self.library == "BPL":
-            overlay_tag = "907"
+        """Add bib ID tag to MARC record for matching/overlaying purposes."""
         self.bib.add_field(
             Field(
-                tag=overlay_tag,
-                indicators=[" ", " "],
+                tag=self.tags["sierra_id_tag"],
+                indicators=Indicators(" ", " "),
                 subfields=[Subfield("a", f".b{self.resource.sierraId}a")],
             )
         )
 
     def _digits_only_in_tag_001(self) -> None:
-        """
-        Removes OCLC control number prefix from the 001 tag
-        """
-        controlNo = self.bib["001"].data
-        controlNo_without_prefix = self._remove_oclc_prefix(controlNo)
-        self.bib["001"].data = controlNo_without_prefix
-
-    def _is_acceptable(self) -> bool:
-        """
-        Checks if full Worldcat record meet minimum criteria and
-        a valid call number can be constructed.
-        """
-        if self._meets_minimum_criteria() and self._add_call_number():
-            return True
-        else:
-            return False
+        """Remove OCLC control number prefix from the 001 tag."""
+        controlNo = OclcNumber(self.bib["001"].value())
+        self.bib["001"].data = controlNo.without_prefix
 
     def _meets_minimum_criteria(self) -> bool:
-        """
-        Checks if Worldcat record meets minimum criteria
-        """
+        """Check if Worldcat record meets minimum criteria."""
         # check uppercase title (indicates poor quality)
-        if self.bib.title.isupper():
+        if self.bib.title and self.bib.title.isupper():
             logger.debug("Worldcat record failed uppercase title test.")
             return False
 
@@ -410,23 +398,23 @@ class BibEnhancer:
 
         # messed up diacritics indicated by presence of "©" (b"\xc2\xa9") or
         # "℗" (b"\xe2\x84\x97")
-        try:
-            diacritics_msg = "Worldcat record failed characters encoding test."
-            if b"\xc2\xa9" in bytes(self.bib.author, "utf-8") or b"\xc2\xa9" in bytes(
-                self.bib.title, "utf-8"
-            ):
-                logger.debug(diacritics_msg)
-                return False
-
-            if b"\xe2\x84\x97" in bytes(
-                self.bib.author, "utf-8"
-            ) or b"\xe2\x84\x97" in bytes(self.bib.title, "utf-8"):
-                logger.debug(diacritics_msg)
-                return False
-
-        except TypeError:
-            # hanldes records without the author
-            pass
+        if (
+            self.bib.author
+            and self.bib.title
+            and (
+                b"\xc2\xa9" in bytes(self.bib.author, "utf-8")
+                or b"\xc2\xa9" in bytes(self.bib.title, "utf-8")
+            )
+        ) or (
+            self.bib.author
+            and self.bib.title
+            and (
+                b"\xe2\x84\x97" in bytes(self.bib.author, "utf-8")
+                or b"\xe2\x84\x97" in bytes(self.bib.title, "utf-8")
+            )
+        ):
+            logger.debug("Worldcat record failed characters encoding test.")
+            return False
 
         # has at least one valid subject tag
         if not self.bib.subjects:
@@ -437,39 +425,26 @@ class BibEnhancer:
         return True
 
     def _purge_tags(self) -> None:
+        """Remove unwanted MARC tags from from the WorldCat bib.
+
+        Tags to be deleted are indicated in `constants.RESOURCE_CATEGORIES`
         """
-        Removes MARC tags indicated in `constants.RESOURCE_CATEGORIES`
-        from the WorldCat bib.
-        """
-        try:
-            for tag in self._res_cat[self.resource.resourceCategoryId].dstTags2Delete:
+        if self.res_cat:
+            delete_tags = self.res_cat.dstTags2Delete
+            for tag in delete_tags:
                 if tag in self.bib:
                     self.bib.remove_fields(tag)
             logger.debug(
-                f"Removed {self._res_cat[self.resource.resourceCategoryId].dstTags2Delete} from "
-                f"{self.library} b{self.resource.sierraId}a."
+                f"Removed {delete_tags} from {self.library} b{self.resource.sierraId}a."
             )
-        except KeyError:
+        else:
             logger.warning("Encountered unsupported resource category.")
 
     def _remove_eresource_vendors(self) -> None:
-        """
-        Removes from e-resource bib any tags indicating distributor
-        """
+        """Remove any tags indicating distributor from e-resource bib."""
         vendors = ["overdrive", "cloudlibrary", "3m", "recorded books"]
 
         for tag in self.bib.get_fields("710"):
             for vendor in vendors:
                 if vendor in tag.value().lower():
                     self.bib.remove_field(tag)
-
-    def _remove_oclc_prefix(self, controlNo: str) -> str:
-        """
-        Returns control number that consist only of digits
-        """
-        if controlNo.startswith("ocm") or controlNo.startswith("ocn"):
-            return controlNo[3:]
-        elif controlNo.startswith("on"):
-            return controlNo[2:]
-        else:
-            return controlNo

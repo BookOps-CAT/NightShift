@@ -1,596 +1,151 @@
-# -*- coding: utf-8 -*-
-from contextlib import nullcontext as does_not_raise
-from datetime import datetime, date, timezone
-import logging
-import os
-
-from pymarc import MARCReader
 import pytest
 
-from nightshift.constants import ROTTEN_APPLES
-from nightshift.datastore import Event, Resource, OutputFile, SourceFile
-from nightshift.datastore_transactions import ResCatByName, ResCatById
-from nightshift.ns_exceptions import DriveError
-from nightshift.tasks import Tasks
-
-from ..conftest import (
-    MockSuccessfulHTTP200SessionResponse,
-    MockSuccessfulHTTP200SessionResponseNoMatches,
-)
+from nightshift.comms.sierra_search_platform import SearchResponse
+from nightshift.marc.marc_writer import BibEnhancer
+from nightshift.tasks import MaintenanceTasks, Tasks
 
 
-def test_create_resource_category_idx(test_session, stub_res_cat_by_name):
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    tasks._res_cat = dict(
-        ebook=ResCatByName(9, "a", "b", ["999"], ["099", "199"], [(15, 30), (30, 60)]),
-    )
-    res = tasks._create_resource_category_idx()
-    assert isinstance(res, dict)
-    assert len(res) == 1
-    assert isinstance(res[9], ResCatById)
-    assert res[9].name == "ebook"
-    assert res[9].sierraBibFormatBpl == "a"
-    assert res[9].sierraBibFormatNyp == "b"
-    assert res[9].srcTags2Keep == ["999"]
-    assert res[9].dstTags2Delete == ["099", "199"]
-    assert res[9].queryDays == [(15, 30), (30, 60)]
-
-
-def test_create_rotten_apples_idx(test_session, test_data_core, stub_res_cat_by_name):
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    res = tasks._create_rotten_apples_idx()
-    assert res == {1: ["UKAHL", "UAH"], 2: ["UKAHL"], 3: ["UKAHL"]}
-
-
-def test_check_resources_sierra_state_nyp_platform(
-    test_session,
-    test_data_rich,
-    stub_resource,
-    stub_res_cat_by_name,
-    mock_platform_env,
-    mock_successful_platform_post_token_response,
-    mock_successful_platform_session_response,
-):
-    stub_resource = test_session.query(Resource).filter_by(nid=1).one()
-    stub_resource.suppressed = True
-    stub_resource.status = "open"
-
-    test_session.commit()
-
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
-
-    resource = test_session.query(Resource).filter_by(nid=1).one()
-    assert resource.suppressed is False
-    assert resource.status == "staff_enhanced"
-
-    # check if event recorded
-    event = test_session.query(Event).one_or_none()
-    assert isinstance(event, Event)
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == 1
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "staff_enhanced"
-
-
-def test_check_resources_sierra_state_nyp_platform_deleted_record(
-    test_session,
-    test_data_rich,
-    stub_resource,
-    stub_res_cat_by_name,
-    mock_platform_env,
-    mock_successful_platform_post_token_response,
-    mock_successful_platform_session_response_deleted_record,
-):
-    stub_resource = test_session.query(Resource).filter_by(nid=1).one()
-    stub_resource.suppressed = True
-    stub_resource.status = "open"
-
-    test_session.commit()
-
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
-
-    resource = test_session.query(Resource).filter_by(nid=1).one()
-    assert resource.suppressed is False
-    assert resource.status == "staff_deleted"
-
-    # check if event recorded
-    event = test_session.query(Event).one_or_none()
-    assert isinstance(event, Event)
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == 1
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "staff_deleted"
-
-
-def test_check_resources_sierra_state_bpl_solr(
-    test_session,
-    test_data_rich,
-    stub_resource,
-    stub_res_cat_by_name,
-    mock_solr_env,
-    mock_successful_solr_session_response,
-):
-    stub_resource = test_session.query(Resource).filter_by(nid=1).one()
-    stub_resource.suppressed = False
-    stub_resource.status = "open"
-    test_session.commit()
-
-    tasks = Tasks(test_session, "BPL", 2, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([stub_resource])
-
-    resource = test_session.query(Resource).filter_by(nid=1).one()
-    assert resource.suppressed
-    assert resource.status == "open"
-
-
-def test_check_resources_sierra_state_bpl_solr_no_record(
-    test_session,
-    test_data_rich,
-    stub_res_cat_by_name,
-    mock_solr_env,
-    mock_failed_solr_session_response,
-):
-    resource = test_session.query(Resource).filter_by(nid=1).one()
-    resource.libraryId = 2
-    resource.status = "open"
-    test_session.commit()
-
-    tasks = Tasks(test_session, "BPL", 2, stub_res_cat_by_name)
-    tasks.check_resources_sierra_state([resource])
-
-    resource = test_session.query(Resource).filter_by(nid=1).one()
-    assert resource.status == "staff_deleted"
-
-    # check if even recorded
-    event = test_session.query(Event).one_or_none()
-    assert event is not None
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == 2
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "staff_deleted"
-
-
-def test_check_resources_sierra_state_invalid_library_arg(caplog):
-    with pytest.raises(ValueError):
-        with caplog.at_level(logging.ERROR):
-            tasks = Tasks(None, "QPL", 3, {})
-            tasks.check_resources_sierra_state([])
-
-    assert "Invalid library argument passed: 'QPL'. Must be 'NYP' or 'BPL'"
-
-
-def test_enhance_and_output_bibs(
-    caplog,
-    sftpserver,
-    test_session,
-    test_data_rich,
-    stub_res_cat_by_name,
-    mock_drive,
-    mock_sftp_env,
-):
-    remote_file = f"{datetime.now().date():%y%m%d}-NYP-ebook-01.mrc"
-    resources = test_session.query(Resource).where(Resource.nid == 1).all()
-
-    with caplog.at_level(logging.DEBUG):
-        with sftpserver.serve_content({"load_dir": {}}):
-            tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-            tasks.enhance_and_output_bibs("ebook", resources)
-
-    assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
-
-    # check database state
-    output_record = (
-        test_session.query(OutputFile).where(OutputFile.nid == 2).one_or_none()
-    )
-    assert output_record.libraryId == 1
-    assert output_record.handle == remote_file
-    assert output_record.timestamp is not None
-
-    resource = test_session.query(Resource).where(Resource.nid == 1).one()
-    assert resource.status == "bot_enhanced"
-    assert resource.outputId is not None
-    assert resource.enhanceTimestamp is not None
-
-
-def test_get_worldcat_brief_bib_matches_success(
-    test_session,
-    test_data_core,
-    stub_res_cat_by_name,
-    mock_worldcat_creds,
-    mock_successful_post_token_response,
-    mock_successful_session_get_request,
-):
-    test_session.add(
-        Resource(
-            nid=1,
-            sierraId=11111111,
-            libraryId=1,
-            resourceCategoryId=1,
-            sourceId=1,
-            bibDate=datetime.now(timezone.utc).date(),
-            title="Pride and prejudice.",
-            distributorNumber="123",
-            status="open",
-        )
-    )
-    test_session.commit()
-    resources = test_session.query(Resource).filter_by(nid=1).all()
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
-
-    res = test_session.query(Resource).filter_by(nid=1).all()[0]
-    query = res.queries[0]
-    assert query.nid == 1
-    assert query.match
-    assert query.response == MockSuccessfulHTTP200SessionResponse().json()
-    assert res.oclcMatchNumber == "44959645"
-    assert res.status == "open"
-
-    # check if correct event recorded
-    event = test_session.query(Event).one_or_none()
-    assert event is not None
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == 1
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "worldcat_hit"
-
-
-@pytest.mark.parametrize("library,library_id", [("NYP", 1), ("BPL", 2)])
-def test_get_worldcat_brief_bib_matches_failed(
-    library,
-    library_id,
-    test_session,
-    test_data_core,
-    stub_res_cat_by_name,
-    mock_worldcat_creds,
-    mock_successful_post_token_response,
-    mock_successful_session_get_request_no_matches,
-):
-    test_session.add(
-        Resource(
-            nid=1,
-            sierraId=11111111,
-            libraryId=library_id,
-            resourceCategoryId=1,
-            sourceId=1,
-            bibDate=datetime.now(timezone.utc).date(),
-            title="Pride and prejudice.",
-            distributorNumber="123",
-            status="open",
-        )
-    )
-    test_session.commit()
-    resources = test_session.query(Resource).filter_by(nid=1).all()
-    tasks = Tasks(test_session, library, library_id, stub_res_cat_by_name)
-    tasks.get_worldcat_brief_bib_matches(resources)
-
-    res = test_session.query(Resource).filter_by(nid=1).all()[0]
-    query = res.queries[0]
-    assert query.nid == 1
-    assert query.resourceId == 1
-    assert query.match is False
-    assert query.response == MockSuccessfulHTTP200SessionResponseNoMatches().json()
-    assert res.oclcMatchNumber is None
-    assert res.status == "open"
-
-    # check if correct event recorded
-    event = test_session.query(Event).one_or_none()
-    assert event is not None
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == library_id
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "worldcat_miss"
-
-
-def test_get_worldcat_full_bibs(
-    test_session,
-    test_data_core,
-    stub_res_cat_by_name,
-    mock_worldcat_creds,
-    mock_successful_post_token_response,
-    mock_successful_session_get_request,
-):
-    test_session.add(
-        Resource(
-            nid=1,
-            sierraId=11111111,
-            libraryId=1,
-            resourceCategoryId=1,
-            sourceId=1,
-            bibDate=datetime.now(timezone.utc).date(),
-            title="Pride and prejudice.",
-            distributorNumber="123",
-            status="open",
-            oclcMatchNumber="44959645",
-        )
-    )
-    test_session.commit()
-    resources = test_session.query(Resource).filter_by(nid=1).all()
-    tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-    tasks.get_worldcat_full_bibs(resources)
-
-    res = test_session.query(Resource).filter_by(nid=1).all()[0]
-    assert res.fullBib == MockSuccessfulHTTP200SessionResponse().content
-
-
-def test_ingest_new_files(
-    sftpserver, test_session, test_data_core, stub_res_cat_by_name, mock_sftp_env
-):
-    with open("tests/nyp-ebook-sample.mrc", "rb") as test_file:
-        marc_data = test_file.read()
-
-    with sftpserver.serve_content(
-        {"sierra_dumps_dir": {"foo1-pout": b"foo", "NYP-bar-pout": marc_data}}
+class TestTasks:
+    @pytest.mark.parametrize("library, lib_id", [("NYP", 1), ("BPL", 2)])
+    def test_tasks(
+        self, db_provider, library, lib_id, stub_res_cat_by_name, mock_task_manager
     ):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.ingest_new_files()
+        tasks = Tasks(db_provider, library, lib_id, stub_res_cat_by_name)
+        assert tasks.rotten_apples == {
+            1: ["UKAHL", "UAH", "FOO"],
+            2: ["UKAHL"],
+            3: ["UKAHL"],
+        }
+        assert list(tasks.res_cat_idx.keys()) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
-    # verify source file has been added to db
-    src_file_rec = (
-        test_session.query(SourceFile)
-        .where(SourceFile.libraryId == 1, SourceFile.handle == "NYP-bar-pout")
-        .one_or_none()
-    )
-    assert src_file_rec.libraryId == 1
-    assert src_file_rec.handle == "NYP-bar-pout"
-
-    resources = (
-        test_session.query(Resource).where(Resource.sourceId == src_file_rec.nid).all()
-    )
-    assert len(resources) == 2
-
-
-def test_ingest_new_files_empty_file(
-    sftpserver, test_session, test_data_core, stub_res_cat_by_name, mock_sftp_env
-):
-
-    with sftpserver.serve_content(
-        {"sierra_dumps_dir": {"foo1-pout": b"foo", "NYP-bar-pout": ""}}
-    ):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.ingest_new_files()
-
-    # verify source file has been added to db
-    src_file_rec = (
-        test_session.query(SourceFile)
-        .where(SourceFile.libraryId == 1, SourceFile.handle == "NYP-bar-pout")
-        .one_or_none()
-    )
-    assert src_file_rec.libraryId == 1
-    assert src_file_rec.handle == "NYP-bar-pout"
-
-    resources = (
-        test_session.query(Resource).where(Resource.sourceId == src_file_rec.nid).all()
-    )
-    assert resources == []
-
-
-def test_isolate_unprocessed_nyp_files(
-    caplog, sftpserver, stub_res_cat_by_name, test_session, test_data_core, mock_drive
-):
-    with sftpserver.serve_content(
-        {"sierra_dumps_dir": {"foo1-pout": b"spam", "NYP-bar-pout": b"spam"}}
-    ):
-        with caplog.at_level(logging.DEBUG):
-            tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-            results = tasks.isolate_unprocessed_files(mock_drive)
-
-        assert "Found following remote files for NYP: ['NYP-bar-pout']." in caplog.text
-
-    assert results == ["NYP-bar-pout"]
-
-
-def test_isolate_unprocessed_bpl_files(
-    caplog, sftpserver, stub_res_cat_by_name, test_session, test_data_core, mock_drive
-):
-    with sftpserver.serve_content(
-        {"sierra_dumps_dir": {"foo1-pout": b"spam", "NYP-bar-pout": b"spam"}}
-    ):
-        with caplog.at_level(logging.DEBUG):
-            tasks = Tasks(test_session, "BPL", 2, stub_res_cat_by_name)
-            results = tasks.isolate_unprocessed_files(mock_drive)
-        assert "Found following remote files for BPL: []." in caplog.text
-
-    assert results == []
-
-
-def test_manipulate_and_serialize_bibs_default_outfile(
-    caplog,
-    stub_res_cat_by_name,
-    test_session,
-    test_data_rich,
-):
-
-    resources = test_session.query(Resource).all()
-    with caplog.at_level(logging.DEBUG):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        file, resources = tasks.manipulate_and_serialize_bibs("ebook", resources)
-
-    assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
-    assert (
-        f"Enhanced and serialized 1 and skipped 0 NYP ebook record(s)." in caplog.text
-    )
-
-    assert file == "temp.mrc"
-    assert len(resources) == 1
-
-    with open("temp.mrc", "rb") as f:
-        reader = MARCReader(f)
-        bib = next(reader)
-
-    assert bib["091"].value() == "eNYPL Book"
-    assert bib["945"].value() == ".b11111111a"
-    assert bib["949"].value() == "*b2=z;bn=ia;"
-    assert bib["901"].value() == "NightShift/0.6.0"
-
-    if os.path.exists("temp.mrc"):
-        try:
-            os.remove("temp.mrc")
-        except:
-            raise
-
-
-def test_manipulate_and_serialize_bibs_custom_outfile(
-    caplog,
-    tmpdir,
-    test_session,
-    test_data_rich,
-    stub_res_cat_by_name,
-):
-    outfile = tmpdir.join("custom_file.mrc")
-    resources = test_session.query(Resource).all()
-    with caplog.at_level(logging.DEBUG):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        file, resources = tasks.manipulate_and_serialize_bibs(
-            "ebook", resources, outfile
+    def test_tasks_invalid_library_arg(self, caplog):
+        with pytest.raises(ValueError):
+            Tasks(None, "QPL", 3, {})
+        assert (
+            "Invalid library argument passed: 'QPL'. Must be 'NYP' or 'BPL'"
+            in caplog.text
         )
 
-    assert f"NYP b11111111a has been output to '{outfile}'." in caplog.text
-    assert (
-        f"Enhanced and serialized 1 and skipped 0 NYP ebook record(s)." in caplog.text
-    )
+    def test_new_resources_add_to_db(
+        self, db_provider, mock_task_manager, stub_res_cat_by_name, caplog
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.new_resources_add_to_db()
+        assert "Found following unprocessed files: ['NYP-bar-pout']." in caplog.text
 
-    assert file == outfile
-    assert len(resources) == 1
+    def test_new_resources_check_worldcat(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.new_resources_check_worldcat()
+        assert (
+            "Obtaining Worldcat matches for 1 NYP new resources completed."
+            in caplog.text
+        )
 
-    with open(outfile, "rb") as f:
-        reader = MARCReader(f)
-        bib = next(reader)
+    def test_older_resources_check_sierra_status_sierra_state(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.older_resources_check_sierra_status()
+        assert (
+            "Checking Sierra status of 1 NYP ebook older resources completed."
+            in caplog.text
+        )
 
-    assert bib["091"].value() == "eNYPL Book"
-    assert bib["945"].value() == ".b11111111a"
-    assert bib["949"].value() == "*b2=z;bn=ia;"
-    assert bib["901"].value() == "NightShift/0.6.0"
+    def test_older_resources_check_sierra_status_sierra_state_open(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch, caplog
+    ):
+        def mock_get_status(*args, **kwargs):
+            return "open"
 
+        monkeypatch.setattr(SearchResponse, "status", mock_get_status)
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.older_resources_check_sierra_status()
+        assert (
+            "Checking Sierra status of 1 NYP ebook older resources completed."
+            in caplog.text
+        )
 
-def test_manipulate_and_serialize_bibs_failed(
-    caplog, test_session, test_data_rich, stub_res_cat_by_name
-):
+    def test_older_resources_check_worldcat(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.older_resources_check_worldcat()
+        assert (
+            "Obtaining WorldCat matches for 1 NYP ebook older resources completed."
+            in caplog.text
+        )
 
-    resource = test_session.query(Resource).one_or_none()
-    resource.resourceCategoryId = 5
+    def test_all_resources_download_full_bibs(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.all_resources_download_full_bibs()
+        assert "Downloading 1 NYP full records from WorldCat completed." in caplog.text
 
-    with caplog.at_level(logging.WARNING):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        file, resources = tasks.manipulate_and_serialize_bibs("ebook", [resource])
+    def test_all_resources_export_enhanced_bibs(
+        self, caplog, mock_task_manager, db_provider, stub_res_cat_by_name
+    ):
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.all_resources_export_enhanced_bibs()
 
-    assert "NYP b11111111a enhancement incomplete. Skipping." in caplog.text
-
-    assert file is None
-    assert len(resources) == 0
-
-
-def test_manipulate_and_serialize_bibs_os_error_on_temp_file_removal(
-    caplog, test_session, test_data_rich, stub_res_cat_by_name, mock_os_error_on_remove
-):
-    resource = test_session.query(Resource).one()
-    with pytest.raises(OSError):
-        with caplog.at_level(logging.ERROR):
-            tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-            tasks.manipulate_and_serialize_bibs("ebook", [resource])
-
-    assert "Unable to empty temp file 'temp.mrc'" in caplog.text
-
-
-def test_transfer_to_drive(
-    caplog, sftpserver, tmpdir, mock_drive, stub_res_cat_by_name
-):
-    base_name = f"{datetime.now().date():%y%m%d}-NYP-ebook"
-    tmpfile = tmpdir.join("temp.mrc")
-    tmpfile.write("spam")
-    with sftpserver.serve_content({"load_dir": {f"{base_name}-01.mrc": "spam"}}):
-        with caplog.at_level(logging.INFO):
-            tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-            tasks.transfer_to_drive("ebook", str(tmpfile))
-            assert mock_drive.sftp.listdir("load_dir") == [
-                f"{base_name}-01.mrc",
-                f"{base_name}-02.mrc",
-            ]
-    assert f"NYP ebook records have been output to remote '{base_name}-02.mrc'"
-
-
-def test_transfer_to_drive_temp_file_not_created(
-    caplog, sftpserver, mock_sftp_env, stub_res_cat_by_name
-):
-    with caplog.at_level(logging.INFO):
-        tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-        remote_file = tasks.transfer_to_drive("ebook", None)
-    assert remote_file is None
-    assert "No source file to output to SFTP" in caplog.text
-
-
-def test_transfer_to_drive_sftp_error(
-    tmpdir, sftpserver, stub_res_cat_by_name, mock_sftp_env, mock_io_error
-):
-    tmpfile = tmpdir.join("temp.mrc")
-    tmpfile.write("spam")
-    with sftpserver.serve_content({"laod_dir": {}}):
-        with pytest.raises(DriveError):
-            tasks = Tasks(None, "NYP", 1, stub_res_cat_by_name)
-            tasks.transfer_to_drive("ebook", str(tmpfile))
-
-
-def test_update_status_to_upgraded(
-    caplog, test_session, test_data_rich, stub_res_cat_by_name
-):
-    resources = test_session.query(Resource).all()
-    with does_not_raise():
-        with caplog.at_level(logging.INFO):
-            tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-            tasks.update_status_to_upgraded("foo3.mrc", resources)
-
+        assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
+        assert (
+            "Enhanced and serialized 1 and skipped 0 NYP ebook record(s)."
+            in caplog.text
+        )
         assert "Updating 1 resources status to 'bot_enhanced'." in caplog.text
+        assert "Enhancement and serialization of NYP ebook complete." in caplog.text
 
-    # check if output file record has been created
-    out_file_record = (
-        test_session.query(OutputFile)
-        .where(OutputFile.handle == "foo3.mrc", OutputFile.libraryId == 1)
-        .one_or_none()
-    )
-    assert out_file_record is not None
+    def test_all_resources_export_enhanced_bibs_enhancement_failed(
+        self, caplog, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch
+    ):
+        def mock_is_acceptable(*args, **kwargs):
+            return False
 
-    results = test_session.query(Resource).all()
-    assert len(results) > 0
-    for resource in results:
-        assert resource.status == "bot_enhanced"
-        assert resource.outputId == 2
-        assert resource.enhanceTimestamp is not None
+        monkeypatch.setattr(BibEnhancer, "is_acceptable", mock_is_acceptable)
 
-    # check if correct event recorded
-    event = test_session.query(Event).one_or_none()
-    assert event is not None
-    assert isinstance(event.timestamp, datetime)
-    assert event.libraryId == 1
-    assert event.sierraId == 11111111
-    assert isinstance(event.bibDate, date)
-    assert event.resourceCategoryId == 1
-    assert event.status == "bot_enhanced"
+        tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
+        tasks.all_resources_export_enhanced_bibs()
+        assert (
+            "Enhanced and serialized 0 and skipped 1 NYP ebook record(s)."
+            in caplog.text
+        )
+        assert "NYP b11111111a has been output to 'temp.mrc'." not in caplog.text
+        assert "NYP b11111111a enhancement incomplete. Skipping." in caplog.text
 
 
-def test_update_status_to_upgraded_no_new_file(
-    caplog, test_session, stub_res_cat_by_name
-):
-    with caplog.at_level(logging.INFO):
-        tasks = Tasks(test_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.update_status_to_upgraded(None, [])
+class TestMaintenanceTasks:
+    def test_maintenance_tasks(self, db_provider, stub_res_cat_by_name):
+        tasks = MaintenanceTasks(
+            db_provider=db_provider,
+            res_category="ebook",
+            res_cat_data=stub_res_cat_by_name["ebook"],
+        )
+        assert tasks.expiration_age == 180
 
-    assert (
-        "Skipping resources enhancement status update. No SFTP output file this time."
-        in caplog.text
-    )
+    def test_expired_resources_clean_up_db(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = MaintenanceTasks(
+            db_provider=db_provider,
+            res_category="ebook",
+            res_cat_data=stub_res_cat_by_name["ebook"],
+        )
+        tasks.expired_resources_clean_up_db()
+        assert "Changed 1 ebook resource(s) status to 'expired'." in caplog.text
 
-    # check if correct event recorded
-    event = test_session.query(Event).one_or_none()
-    assert event is None
+    def test_expired_resources_delete(
+        self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
+    ):
+        tasks = MaintenanceTasks(
+            db_provider=db_provider,
+            res_category="ebook",
+            res_cat_data=stub_res_cat_by_name["ebook"],
+        )
+        tasks.expired_resources_delete()
+        assert (
+            "Deleted 1 ebook resource(s) older than 270 days from the database."
+            in caplog.text
+        )

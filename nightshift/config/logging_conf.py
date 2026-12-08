@@ -1,63 +1,29 @@
-# -*- coding: utf-8 -*-
+"""Configures app logging."""
 
-"""
-Configures app logging
-"""
 import os
 
 
-def get_handlers() -> list:
-    """
-    Retrieves from env variables logging handlers to be used and
-    returns them as a list
-
-    Returns:
-        handlers
-
-    Raises:
-        EnvironmentError
-    """
-    handlers = os.getenv("LOG_HANDLERS")
-    if not handlers:
-        raise EnvironmentError("Missing logger handlers in environment variables.")
-    else:
-        return handlers.split(",")
-
-
-def get_token() -> str:
-    """
-    Retrieves from env variables loggly customer token
-
-    Returns:
-        token
-    """
-    token = os.getenv("LOGGLY_TOKEN")
-    if not token:
-        raise EnvironmentError("Missing loggly token in environment variables.")
-    else:
-        return token
-
-
 def log_conf() -> dict:
-    """
-    Returns dictionary with logger configuration. Depends on
-    environmental variables to access loggly token and specify logger.
+    """Return dictionary with logger configuration.
+
+    Depends on environmental variables to access loggly token and specify logger.
 
     Returns:
-        logging_config
-    """
-    log_token = get_token()
-    handlers = get_handlers()
+        logging_config as a dictionary
 
+    """
+    log_token = os.environ["LOGGLY_TOKEN"]
+    log_handlers = os.environ["LOG_HANDLERS"]
+    handlers = log_handlers.split(",")
     logging_config = {
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {
             "brief": {
-                "format": "%(name)s-%(asctime)s-%(filename)s-%(lineno)s-%(levelname)s-%(message)s"
+                "format": "%(name)s-%(asctime)s-%(filename)s-%(lineno)s-%(levelname)s-%(message)s"  # noqa: E501
             },
             "json": {
-                "format": '{"app":"%(name)s", "asciTime":"%(asctime)s", "fileName":"%(filename)s", "lineNo":"%(lineno)d", "levelName":"%(levelname)s", "message":"%(message)s"}'
+                "format": '{"app":"%(name)s", "asciTime":"%(asctime)s", "fileName":"%(filename)s", "lineNo":"%(lineno)d", "levelName":"%(levelname)s", "message":"%(message)s"}'  # noqa: E501
             },
         },
         "handlers": {
@@ -83,11 +49,7 @@ def log_conf() -> dict:
             },
         },
         "loggers": {
-            "nightshift": {
-                "handlers": handlers,
-                "level": "DEBUG",
-                "propagate": True,
-            }
+            "nightshift": {"handlers": handlers, "level": "DEBUG", "propagate": True}
         },
     }
     return logging_config

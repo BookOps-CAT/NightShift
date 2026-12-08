@@ -1,231 +1,114 @@
-# -*- coding: utf-8 -*-
 from contextlib import nullcontext as does_not_raise
-import logging
 
 import pytest
 
-from ..conftest import (
-    MockSuccessfulHTTP200SessionResponseNoMatches,
-    MockSuccessfulHTTP200SessionResponse,
-)
-
-from bookops_worldcat import WorldcatAccessToken, MetadataSession
-from bookops_worldcat.errors import (
-    WorldcatAuthorizationError,
-    WorldcatRequestError,
-)
-
+from nightshift.comms.worldcat import BriefBibResponse, Worldcat
 from nightshift.datastore import Resource
-from nightshift.comms.worldcat import Worldcat, BriefBibResponse
-
-
-class TestBriefBibResponse:
-    def test_successful_match_to_worldcat_record(self):
-        response = MockSuccessfulHTTP200SessionResponse()
-        data = BriefBibResponse(response)
-        assert data.is_match
-        assert data.oclc_number == "44959645"
-
-    def test_failed_match_to_worldcat_record(self):
-        response = MockSuccessfulHTTP200SessionResponseNoMatches()
-        data = BriefBibResponse(response)
-        assert data.is_match is False
-        assert data.oclc_number is None
 
 
 class TestWorldcatMocked:
     """Tests Worldcat class methods with mocking all interactions with OCLC service"""
 
-    def test_invalid_library_argument(self):
-        msg = "Invalid library argument provided. Must be 'NYP' or 'BPL'."
-        with pytest.raises(ValueError) as exc:
-            Worldcat("QPL")
-        assert msg in str(exc.value)
-
-    @pytest.mark.parametrize("arg", ["NYP", "BPL", "nyp", "bpl"])
-    def test_init_library_args(
-        self, arg, mock_worldcat_creds, mock_successful_post_token_response
-    ):
-        with does_not_raise():
-            reader = Worldcat(arg)
-
-        assert reader.library == arg.upper()
-
-    def test_get_credentials(self, mock_Worldcat):
-        assert mock_Worldcat._get_credentials() == {
-            "key": "lib_key",
-            "secret": "lib_secret",
-            "scopes": "WorldCatMetadataAPI",
-            "agent": "NightShift/0.6.0",
-        }
-
-    def test_get_access_token(self, mock_Worldcat):
-        creds = {
-            "key": "lib_key",
-            "secret": "lib_secret",
-            "scopes": "WorldCatMetadataAPI",
-            "agent": "NightShift/0.6.0",
-        }
-        token = mock_Worldcat._get_access_token(creds)
-        assert isinstance(token, WorldcatAccessToken)
-        assert token.agent == "NightShift/0.6.0"
-
-    def test_get_access_token_failure(
-        self, caplog, mock_worldcat_creds, mock_failed_post_token_response
-    ):
-        with caplog.at_level(logging.ERROR):
-            with pytest.raises(WorldcatAuthorizationError):
-                Worldcat("NYP")
-        assert "Unable to obtain NYP Worldcat MetadataAPI access token." in caplog.text
-
-    def test_create_worldcat_session(self, mock_Worldcat):
-        assert isinstance(mock_Worldcat.session, MetadataSession)
-
     @pytest.mark.parametrize(
-        "resource_cat_id,rotten_apples,expectation",
+        "arg,expectation",
         [
-            (1, {1: ["FOO", "BAR"]}, " NOT cs=FOO NOT cs=BAR"),
-            (2, {}, ""),
-            (3, {1: ["FOO"]}, ""),
-            (4, {1: ["FOO"], 4: ["BAR"]}, " NOT cs=BAR"),
+            ("NYP", does_not_raise()),
+            ("BPL", does_not_raise()),
+            ("nyp", does_not_raise()),
+            ("bpl", does_not_raise()),
+            (
+                "QPL",
+                pytest.raises(
+                    ValueError,
+                    match="Invalid library argument provided. Must be 'NYP' or 'BPL'.",
+                ),
+            ),
         ],
     )
-    def test_format_rotten_apples(
-        self, mock_Worldcat, resource_cat_id, rotten_apples, expectation
-    ):
-        assert (
-            mock_Worldcat._format_rotten_apples(resource_cat_id, rotten_apples)
-            == expectation
-        )
+    def test_session(self, arg, expectation, mock_token):
+        with expectation:
+            Worldcat(arg)
 
-    def test_get_full_bibs(
-        self, caplog, mock_Worldcat, mock_successful_session_get_request
-    ):
-        resource = Resource(
-            nid=1,
-            sierraId=22222222,
-            title="TEST TITLE",
-            oclcMatchNumber="123",
+    def test_get_full_bibs(self, caplog, stub_worldcat_session):
+        resource1 = Resource(
+            nid=1, sierraId=22222222, title="TEST TITLE", oclcMatchNumber=None
         )
-        with caplog.at_level(logging.DEBUG):
-            result = next(mock_Worldcat.get_full_bibs([resource]))
-
-        resource, response = result
-        assert isinstance(result, tuple)
-        assert isinstance(resource, Resource)
-        assert resource.nid == 1
-        assert isinstance(response, bytes)
+        resource2 = Resource(
+            nid=2, sierraId=33333333, title="TEST TITLE", oclcMatchNumber="123"
+        )
+        list(stub_worldcat_session.get_full_bibs([resource1, resource2]))
+        assert len(caplog.records) == 1
         assert (
-            "Full bib Worldcat request for NYP Sierra bib # b22222222a: request_url_here."
+            "Full bib Worldcat request for NYP Sierra bib # b33333333a: request_url_here."
             in caplog.text
         )
 
-    def test_get_full_bibs_session_error(
-        self, caplog, mock_Worldcat, mock_session_error
-    ):
-        resource = Resource(
-            nid=1,
-            sierraId=22222222,
-            title="TEST TITLE",
-            oclcMatchNumber="123",
-        )
-        with caplog.at_level(logging.ERROR):
-            with pytest.raises(WorldcatRequestError):
-                next(mock_Worldcat.get_full_bibs([resource]))
-
-        assert "WorldcatRequestError. Aborting." in caplog.text
-
     @pytest.mark.parametrize(
-        "resource_cat_id,rotten_apples,expectation",
+        "resource",
         [
             pytest.param(
-                1,
-                {1: ["FOO", "BAR"]},
-                [
-                    {
-                        "q": "sn=111 NOT lv:3 NOT cs=FOO NOT cs=BAR",
-                        "itemType": "book",
-                        "itemSubType": "book-digital",
-                    }
-                ],
+                Resource(
+                    nid=1,
+                    sierraId=22222222,
+                    resourceCategoryId=1,
+                    libraryId=1,
+                    title="TEST TITLE",
+                    distributorNumber="111",
+                ),
                 id="ebook",
             ),
             pytest.param(
-                2,
-                {},
-                [
-                    {
-                        "q": "sn=111 NOT lv:3",
-                        "itemType": "audiobook",
-                        "itemSubType": "audiobook-digital",
-                    }
-                ],
+                Resource(
+                    nid=1,
+                    sierraId=22222222,
+                    resourceCategoryId=2,
+                    libraryId=1,
+                    title="TEST TITLE",
+                    distributorNumber="111",
+                ),
                 id="eaudio",
             ),
             pytest.param(
-                3,
-                {1: ["FOO", "BAR"]},
-                [
-                    {
-                        "q": "sn=111 NOT lv:3 NOT lv:M",
-                        "itemType": "video",
-                        "itemSubType": "video-digital",
-                    }
-                ],
+                Resource(
+                    nid=1,
+                    sierraId=22222222,
+                    resourceCategoryId=3,
+                    libraryId=1,
+                    title="TEST TITLE",
+                    distributorNumber="111",
+                ),
                 id="evideo",
             ),
             pytest.param(
-                4,
-                {},
-                [
-                    {
-                        "q": "bn:222",
-                        "itemType": "book",
-                        "itemSubType": "book-printbook",
-                        "catalogSource": "DLC",
-                    },
-                    {
-                        "q": "ln:333",
-                        "itemType": "book",
-                        "itemSubType": "book-printbook",
-                        "catalogSource": "DLC",
-                    },
-                ],
-                id="book",
+                Resource(
+                    nid=1,
+                    sierraId=22222222,
+                    resourceCategoryId=4,
+                    libraryId=1,
+                    title="TEST TITLE",
+                    standardNumber="111",
+                ),
+                id="book-isbn",
+            ),
+            pytest.param(
+                Resource(
+                    nid=1,
+                    sierraId=22222222,
+                    resourceCategoryId=4,
+                    libraryId=1,
+                    title="TEST TITLE",
+                    congressNumber="111",
+                ),
+                id="book-lccn",
             ),
         ],
     )
-    def test_prep_resource_queries_payloads(
-        self, caplog, resource_cat_id, rotten_apples, expectation, mock_Worldcat
-    ):
-        resource = Resource(
-            resourceCategoryId=resource_cat_id,
-            sierraId=22222222,
-            distributorNumber=111,
-            standardNumber=222,
-            congressNumber=333,
+    def test_get_brief_bibs(self, caplog, stub_worldcat_session, resource):
+        query = stub_worldcat_session.get_brief_bibs(
+            [resource], rotten_apples={1: ["FOO", "BAR"]}
         )
-        with caplog.at_level(logging.DEBUG):
-            payloads = mock_Worldcat._prep_resource_queries_payloads(
-                resource, rotten_apples
-            )
-        assert payloads == expectation
-        assert f"Query payload for NYP Sierra bib # b22222222a: {expectation}."
-
-    def test_get_brief_bibs(
-        self, caplog, mock_Worldcat, mock_successful_session_get_request
-    ):
-        resource = Resource(
-            nid=1,
-            sierraId=22222222,
-            resourceCategoryId=1,  # ebook category id
-            libraryId=1,
-            title="TEST TITLE",
-            distributorNumber="111",
-        )
-        with caplog.at_level(logging.DEBUG):
-            result = next(mock_Worldcat.get_brief_bibs([resource]))
-
+        all_results = list(query)
+        result = all_results[0]
         assert isinstance(result, tuple)
 
         resource, data = result
@@ -233,7 +116,7 @@ class TestWorldcatMocked:
         assert isinstance(data, BriefBibResponse)
         assert resource.nid == 1
         assert data.is_match
-        assert data.as_json == MockSuccessfulHTTP200SessionResponse().json()
+        assert data.as_json["numberOfRecords"] == 1
         assert data.oclc_number == "44959645"
         assert (
             "Brief bib Worldcat query for NYP Sierra bib # b22222222a: request_url_here"
@@ -241,10 +124,7 @@ class TestWorldcatMocked:
         )
 
     def test_get_brief_bibs_no_matches_found(
-        self,
-        caplog,
-        mock_Worldcat,
-        mock_successful_session_get_request_no_matches,
+        self, caplog, stub_worldcat_session, mock_worldcat_response_no_matches
     ):
         resource = Resource(
             nid=1,
@@ -254,8 +134,8 @@ class TestWorldcatMocked:
             title="TEST TITLE",
             distributorNumber="111",
         )
-        with caplog.at_level(logging.DEBUG):
-            result = next(mock_Worldcat.get_brief_bibs([resource]))
+        all_results = list(stub_worldcat_session.get_brief_bibs([resource]))
+        result = all_results[0]
 
         assert isinstance(result, tuple)
 
@@ -264,7 +144,7 @@ class TestWorldcatMocked:
         assert isinstance(res, Resource)
         assert isinstance(data, BriefBibResponse)
         assert resource.nid == 1
-        assert data.as_json == MockSuccessfulHTTP200SessionResponseNoMatches().json()
+        assert data.as_json == {"numberOfRecords": 0}
         assert not data.is_match
         assert data.oclc_number is None
 
@@ -273,38 +153,22 @@ class TestWorldcatMocked:
             in caplog.text
         )
 
-    def test_get_brief_bibs_session_error(
-        self, caplog, mock_Worldcat, mock_session_error
-    ):
-        resource = Resource(nid=1, resourceCategoryId=1, distributorNumber="123")
-        with caplog.at_level(logging.ERROR):
-            with pytest.raises(WorldcatRequestError):
-                next(mock_Worldcat.get_brief_bibs([resource]))
-
-        assert "WorldcatRequestError. Aborting." in caplog.text
-
-    def test_get_brief_bibs_no_payload_available(
-        self, caplog, mock_Worldcat, mock_successful_session_get_request
-    ):
+    def test_get_brief_bibs_no_payload_available(self, caplog, stub_worldcat_session):
         """
         In a rare situation resource may not have any identifiers to be used for
         searching
         """
-        resource1 = Resource(nid=1, resourceCategoryId=1, sierraId=22222222)
-        resource2 = Resource(
-            nid=2, resourceCategoryId=1, sierraId=22222223, distributorNumber="123"
+        resource = Resource(
+            nid=1,
+            sierraId=22222222,
+            resourceCategoryId=13,
+            libraryId=1,
+            title="TEST TITLE",
         )
 
-        with caplog.at_level(logging.WARN):
-            with does_not_raise():
-                for result in mock_Worldcat.get_brief_bibs([resource1, resource2]):
-                    pass
-
+        results = list(stub_worldcat_session.get_brief_bibs([resource]))
+        list(results)
         assert (
             "Unable to create a payload for brief bib query for NYP resource nid=1, sierraId=b22222222a."
             in caplog.text
         )
-        resource, response = result
-        assert isinstance(resource, Resource)
-        assert resource.nid == 2
-        assert isinstance(response, BriefBibResponse)

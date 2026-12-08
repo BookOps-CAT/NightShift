@@ -1,19 +1,21 @@
-# -*- coding: utf-8 -*-
-from collections import namedtuple
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+"""Functions that manage database interactions."""
 
-from sqlalchemy import and_, create_engine, delete, func, inspect, update
+import os
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from sqlalchemy import and_, delete, func, inspect, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.exc import NoResultFound
 
-# from nightshift.constants import LIBRARIES, RESOURCE_CATEGORIES
 from nightshift import constants
 from nightshift.datastore import (
-    DataAccessLayer,
+    DatabaseProvider,
     Event,
     Library,
     OutputFile,
+    ResCatByName,
     Resource,
     ResourceCategory,
     RottenApple,
@@ -21,52 +23,42 @@ from nightshift.datastore import (
     SourceFile,
     WorldcatQuery,
 )
-
-ResCatById = namedtuple(
-    "ResCatById",
-    [
-        "name",
-        "sierraBibFormatBpl",
-        "sierraBibFormatNyp",
-        "srcTags2Keep",
-        "dstTags2Delete",
-        "queryDays",
-    ],
-)
-
-ResCatByName = namedtuple(
-    "ResCatByName",
-    [
-        "nid",
-        "sierraBibFormatBpl",
-        "sierraBibFormatNyp",
-        "srcTags2Keep",
-        "dstTags2Delete",
-        "queryDays",
-    ],
-)
+from nightshift.ns_exceptions import DatabaseInitializationError
 
 
-def init_db() -> None:
-    """
-    Initiates the database and prepopulates needed tables
+def get_connection_string() -> str:
+    """Get the Postgres database URI from environment variables."""
+    user = os.environ["POSTGRES_USER"]
+    pw = os.environ["POSTGRES_PASSWORD"]
+    host = os.environ["POSTGRES_HOST"]
+    port = os.environ["POSTGRES_PORT"]
+    name = os.environ["POSTGRES_DB"]
+    uri = f"postgresql://{user}:{pw}@{host}:{port}/{name}"
+    return uri
+
+
+def create_db_provider(connection_str: str) -> DatabaseProvider:
+    """Create a `DatabaseProvider` instance for a given connection string."""
+    return DatabaseProvider(connection_str)
+
+
+def init_db(db_provider: DatabaseProvider) -> None:
+    """Initialize the database and prepopulate needed tables.
 
     Args:
-        session:                `sqlalchemy.Session` instance
+        db_provider: `DatabaseProvider` instance
+
     """
     # make sure to start from scratch
-    dal = DataAccessLayer()
-
-    dal.engine = create_engine(dal.conn)
-    dal.connect()
-    session = dal.Session()
-
     # recreate schema & prepopulate needed tables
-    for k, v in constants.LIBRARIES.items():
-        session.add(Library(nid=v["nid"], code=k))
+    with db_provider.session_scope() as session:
+        libraries = [
+            Library(nid=v["nid"], code=k) for k, v in constants.LIBRARIES.items()
+        ]
+        for library in libraries:
+            session.add(library)
 
-    for k, v in constants.RESOURCE_CATEGORIES.items():
-        session.add(
+        res_cats = [
             ResourceCategory(
                 nid=v["nid"],
                 name=k,
@@ -76,65 +68,65 @@ def init_db() -> None:
                 srcTags2Keep=v["srcTags2Keep"],
                 dstTags2Delete=v["dstTags2Delete"],
                 queryDays=v["queryDays"],
-            ),
-        )
-
-    for code, resource_cat_ids in constants.ROTTEN_APPLES.items():
-        ids = [
-            RottenAppleResource(
-                resourceCategoryId=constants.RESOURCE_CATEGORIES[n]["nid"]
             )
-            for n in resource_cat_ids
+            for k, v in constants.RESOURCE_CATEGORIES.items()
         ]
-        session.add(RottenApple(code=code, applicableResourceIds=ids))
+        session.add_all(res_cats)
 
-    session.commit()
-
-    # verify integrity of the database
-    try:
-        # check all tables were created
-        insp = inspect(dal.engine)
-        assert sorted(insp.get_table_names()) == sorted(
-            [
-                "event",
-                "library",
-                "output_file",
-                "resource",
-                "resource_category",
-                "rotten_apple",
-                "rotten_apple_resource",
-                "source_file",
-                "worldcat_query",
+        rotten_apples = []
+        for code, resource_cat_ids in constants.ROTTEN_APPLES.items():
+            ids = [
+                RottenAppleResource(
+                    resourceCategoryId=constants.RESOURCE_CATEGORIES[n]["nid"]
+                )
+                for n in resource_cat_ids
             ]
-        ), "Database is missing required tables."
+            rotten_apples.append(RottenApple(code=code, applicableResourceIds=ids))
+        session.add_all(rotten_apples)
+
+        session.flush()
+
+        insp = inspect(db_provider.engine)
+        expected_tables = [
+            "event",
+            "library",
+            "output_file",
+            "resource",
+            "resource_category",
+            "rotten_apple",
+            "rotten_apple_resource",
+            "source_file",
+            "worldcat_query",
+        ]
+        if not sorted(insp.get_table_names()) == sorted(expected_tables):
+            raise DatabaseInitializationError("Database is missing required tables.")
 
         # check both libraries were added
-        libraries = session.query(Library).all()
-        assert len(libraries) == 2, "Invalid number of initial libraries."
+        libraries = list(session.scalars(select(Library)).all())
+        if not len(libraries) == 2:
+            raise DatabaseInitializationError("Invalid number of initial libraries.")
         codes = [row.code for row in libraries]
-        assert "NYP" in codes, "'NYP' code missing in 'Library' table."
-        assert "BPL" in codes, "'BPL' code missing in 'Library' table."
+        if "NYP" not in codes:
+            raise DatabaseInitializationError("'NYP' code missing in 'Library' table.")
+        if "BPL" not in codes:
+            raise DatabaseInitializationError("'BPL' code missing in 'Library' table.")
 
         # check e-resource names in ResourceCategory table
-        categories = session.query(ResourceCategory).all()
+        categories = list(session.scalars(select(ResourceCategory)).all())
         names = [row.name for row in categories]
-        assert len(categories) == 11, "Invalid number of 'ResourceCategory' records."
-        assert "ebook" in names, "Missing 'ebook' category in 'ResourceCategory' table."
-        assert (
-            "eaudio" in names
-        ), "Missing 'eaudio' category in 'ResourceCategory' table."
-        assert (
-            "evideo" in names
-        ), "Missing 'evideo' category in 'ResourceCategory' table."
-    except AssertionError:
-        raise
-    finally:
-        session.close()
+        if not len(categories) == 11:
+            raise DatabaseInitializationError(
+                "Invalid number of 'ResourceCategory' records."
+            )
+        for res_cat in ["ebook", "eaudio", "evideo"]:
+            if res_cat not in names:
+                raise DatabaseInitializationError(
+                    f"Missing '{res_cat}' category in 'ResourceCategory' table."
+                )
 
 
 def add_event(session: Session, resource: Resource, status: str) -> Event:
-    """
-    Inserts an event row.
+    """Insert an event row into the database.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -149,6 +141,7 @@ def add_event(session: Session, resource: Resource, status: str) -> Event:
 
     Returns:
         `nightshift.datastore.Event` instance
+
     """
     instance = Event(
         libraryId=resource.libraryId,
@@ -156,7 +149,7 @@ def add_event(session: Session, resource: Resource, status: str) -> Event:
         bibDate=resource.bibDate,
         resourceCategoryId=resource.resourceCategoryId,
         status=status,
-        timestamp=datetime.now(timezone.utc),
+        timestamp=datetime.now(UTC),
     )
 
     session.add(instance)
@@ -165,8 +158,7 @@ def add_event(session: Session, resource: Resource, status: str) -> Event:
 
 
 def add_output_file(session: Session, libraryId: int, file_handle: str) -> OutputFile:
-    """
-    Adds OutputFile record to db.
+    """Add OutputFile record to the database.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -175,17 +167,17 @@ def add_output_file(session: Session, libraryId: int, file_handle: str) -> Outpu
 
     Returns:
         `nightshift.datastore.OutputFile` instance
+
     """
     instance = insert_or_ignore(
-        session, OutputFile, libraryId=libraryId, handle=file_handle
+        session=session, model=OutputFile, libraryId=libraryId, handle=file_handle
     )
     session.flush()
     return instance
 
 
-def add_resource(session: Session, resource: Resource) -> Optional[Resource]:
-    """
-    Adds Resource record to db.
+def add_resource(session: Session, resource: Resource) -> Resource | None:
+    """Add Resource record to the database.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -193,23 +185,22 @@ def add_resource(session: Session, resource: Resource) -> Optional[Resource]:
 
     Returns:
         `Resource` instance updated with `nid`
+
     """
-    instance = (
-        session.query(Resource)
-        .filter_by(sierraId=resource.sierraId, libraryId=resource.libraryId)
-        .one_or_none()
+    values = {
+        column.name: getattr(resource, column.name)
+        for column in Resource.__table__.columns
+        if getattr(resource, column.name) is not None
+    }
+    stmt = (
+        insert(Resource).values(**values).on_conflict_do_nothing().returning(Resource)
     )
-    if not instance:
-        session.add(resource)
-        session.flush()
-        return resource
-    else:
-        return None
+
+    return session.scalars(stmt).first()
 
 
 def add_source_file(session: Session, libraryId: int, handle: str) -> SourceFile:
-    """
-    Adds SourceFile record to db.
+    """Add SourceFile record to the database.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -218,16 +209,20 @@ def add_source_file(session: Session, libraryId: int, handle: str) -> SourceFile
 
     Returns:
         `SourceFile` instance
+
     """
-    instance = insert_or_ignore(session, SourceFile, libraryId=libraryId, handle=handle)
+    instance = insert_or_ignore(
+        session=session, model=SourceFile, libraryId=libraryId, handle=handle
+    )
     session.flush()
     return instance
 
 
 def delete_resources(session: Session, resourceCategoryId: int, age: int) -> int:
-    """
-    Deletes resources from the database based on category and days since
-    bib creation in Sierra.
+    """Delete resources from the database.
+
+    Resources are deleted based on their category and the number of days since the
+    bib was created in Sierra.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -236,21 +231,21 @@ def delete_resources(session: Session, resourceCategoryId: int, age: int) -> int
 
     Returns:
         number of deleted rows in the database
+
     """
-    rowcount = (
-        session.query(Resource)
-        .filter(
-            Resource.resourceCategoryId == resourceCategoryId,
-            Resource.bibDate < datetime.now(timezone.utc) - timedelta(days=age),
-        )
-        .delete()
+    cutoff_date = datetime.now(UTC).date() - timedelta(days=age)
+    stmt = (
+        delete(Resource)
+        .where(Resource.resourceCategoryId == resourceCategoryId)
+        .where(Resource.status == "expired")
+        .where(Resource.bibDate < cutoff_date)
     )
-    return rowcount
+    result = cast(CursorResult, session.execute(stmt))
+    return result.rowcount
 
 
-def insert_or_ignore(session, model, **kwargs):
-    """
-    Adds a new record to given table (model) or ignores if the same.
+def insert_or_ignore(session: Session, model: Any, **kwargs: Any) -> Any:
+    """Add a new record to a given table or ignore if no changes have been made.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -259,41 +254,40 @@ def insert_or_ignore(session, model, **kwargs):
 
     Returns:
         instance of inserted or duplicate record
+
     """
-    instance = session.query(model).filter_by(**kwargs).one_or_none()
-    if not instance:
-        instance = model(**kwargs)
-        session.add(instance)
-        return instance
-    else:
-        return instance
+    stmt = insert(model).values(**kwargs).on_conflict_do_nothing()
+    session.execute(stmt)
+
+    select_stmt = select(model).filter_by(**kwargs)
+
+    return session.scalars(select_stmt).one()
 
 
 def library_by_id(session: Session) -> dict[int, str]:
-    """
-    Creates a dictionary where the key is `datastore.Library.nid` and a value is the
-    library code.
+    """Create a dictionary of Library.nid/library code pairs.
 
     Args:
         session:                `sqlalchemy.Session` instance
 
     Returns:
         dict of `nid` and library `codes`
+
     """
-    instances = session.query(Library).all()
+    stmt = select(Library)
+    instances = session.scalars(stmt).all()
     return {i.nid: i.code for i in instances}
 
 
-def parse_query_days(query_days: str) -> list[tuple[int, int]]:
-    """
-    Parses query days stored as strings in the datastore
-    into proper format.
+def parse_query_days(query_days: str) -> list[tuple[int, ...]]:
+    """Parse query days stored as strings in the datastore into proper format.
 
     Args:
         query_days:             `datastore.ResourceCategory.queryDays` value
 
     Returns:
         list of day periods tuples
+
     """
     periods = []
 
@@ -305,21 +299,22 @@ def parse_query_days(query_days: str) -> list[tuple[int, int]]:
 
 
 def resource_category_by_name(session: Session) -> dict[str, ResCatByName]:
-    """
-    Creates a dictionary of resource categories with names as the key.
+    """Create a dictionary of name/resource category pairs.
 
     Args:
         session:                `sqlalchemy.Session` instance
 
     Returns:
         dict of `names` and resource category data as values
+
     """
-    instances = session.query(ResourceCategory).all()
-    data = dict()
+    stmt = select(ResourceCategory)
+    instances = session.scalars(stmt).all()
+    data = {}
     for i in instances:
         queryDays = parse_query_days(i.queryDays)
-        srcTags2Keep = i.srcTags2Keep.split(",")
-        dstTags2Delete = i.dstTags2Delete.split(",")
+        srcTags2Keep = i.srcTags2Keep.split(",") if i.srcTags2Keep else []
+        dstTags2Delete = i.dstTags2Delete.split(",") if i.dstTags2Delete else []
 
         data[i.name] = ResCatByName(
             i.nid,
@@ -335,10 +330,10 @@ def resource_category_by_name(session: Session) -> dict[str, ResCatByName]:
 def retrieve_expired_resources(
     session: Session, resourceCategoryId: int, expiration_age: int
 ) -> list[Resource]:
-    """
-    Retrieves resources for a particular category specified by resourceCategoryId that
-    expired according to the schedule from the `constants.RESOURCE_CATEGORIES`
-    query_days.
+    """Retrieve resources for a particular category by resourceCategoryId.
+
+    Returns resources that have expired based on the schedule from the
+    `constants.RESOURCE_CATEGORIES` query_days.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -347,26 +342,20 @@ def retrieve_expired_resources(
 
     Returns:
         list of matching query `Resource` instances
+
     """
-    resources = (
-        session.query(Resource)
-        .filter(
-            Resource.resourceCategoryId == resourceCategoryId,
-            Resource.status == "open",
-            Resource.bibDate
-            < datetime.now(timezone.utc).date() - timedelta(days=expiration_age),
-        )
-        .all()
+    resources = select(Resource).where(
+        Resource.resourceCategoryId == resourceCategoryId,
+        Resource.status == "open",
+        Resource.bibDate < datetime.now(UTC).date() - timedelta(days=expiration_age),
     )
-    return resources
+    return list(session.scalars(resources).all())
 
 
 def retrieve_new_resources(session: Session, libraryId: int) -> list[Resource]:
-    """
-    Retrieves resources that have been added to the db
-    but has not been processed yet.
-    The results are grouped by the resource category and ordered by
-    resource nid.
+    """Retrieve resources that have been added to the db but have not been processed.
+
+    The results are grouped by the resource category and ordered by resource nid.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -374,22 +363,22 @@ def retrieve_new_resources(session: Session, libraryId: int) -> list[Resource]:
 
     Returns:
         list of `Resource` instances
+
     """
     resources = (
-        session.query(Resource)
+        select(Resource)
         .filter_by(libraryId=libraryId, status="open", queries=None)
         .order_by(Resource.resourceCategoryId, Resource.nid)
-        .all()
     )
-    return resources
+    return list(session.scalars(resources).all())
 
 
 def retrieve_open_older_resources(
     session: Session, libraryId: int, resourceCategoryId: int, minAge: int, maxAge: int
 ) -> list[Resource]:
-    """
-    Queries resources with open status that has not been queried in WorldCat
-    between minAge and maxAge.
+    """Retrieve resources with open status that have not been queried in WorldCat.
+
+    Returns resources between minAge and maxAge.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -400,43 +389,39 @@ def retrieve_open_older_resources(
 
     Returns:
         list of `Row` instances
-    """
 
-    # select only resources which age is between minAge & maxAge
+    """
+    now = datetime.now(UTC)
+
     subq = (
-        session.query(Resource, func.max(WorldcatQuery.timestamp).label("last_query"))
+        select(Resource.nid, func.max(WorldcatQuery.timestamp).label("last_query"))
         .join(WorldcatQuery)
-        .filter(
+        .where(
             Resource.libraryId == libraryId,
             Resource.resourceCategoryId == resourceCategoryId,
             Resource.status == "open",
-            Resource.oclcMatchNumber == None,
-            Resource.bibDate > datetime.now(timezone.utc) - timedelta(days=maxAge),
-            Resource.bibDate < datetime.now(timezone.utc) - timedelta(days=minAge),
+            Resource.oclcMatchNumber.is_(None),
+            Resource.bibDate > now - timedelta(days=maxAge),
+            Resource.bibDate < now - timedelta(days=minAge),
         )
         .group_by(Resource.nid)
         .subquery()
     )
 
-    # select resources with last query before minAge of the given period
-    resources = (
-        session.query(Resource)
+    stmt = (
+        select(Resource)
         .join(subq, and_(Resource.nid == subq.c.nid))
-        .filter(
-            subq.c.last_query < Resource.bibDate + timedelta(days=minAge),
-        )
-        .all()
+        .where(subq.c.last_query < Resource.bibDate + timedelta(days=minAge))
     )
-    return resources
+    return list(session.scalars(stmt).all())
 
 
 def retrieve_open_matched_resources_without_full_bib(
     session: Session, libraryId: int
 ) -> list[Resource]:
-    """
-    Retrieves resources that have been matched to records in WorldCat,
-    but not upgraded yet.
-    The results are grouped by resource category and ordered by resource nid
+    """Retrieve resources that have been matched in WorldCat but not yet upgraded.
+
+    The results are grouped by resource category and ordered by resource nid.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -444,26 +429,25 @@ def retrieve_open_matched_resources_without_full_bib(
 
     Returns:
         list of `Resource` instances
+
     """
     resources = (
-        session.query(Resource)
-        .filter(
+        select(Resource)
+        .where(
             Resource.libraryId == libraryId,
             Resource.status == "open",
-            Resource.oclcMatchNumber != None,
-            Resource.fullBib == None,
+            Resource.oclcMatchNumber.is_not(None),
+            Resource.fullBib.is_(None),
         )
         .order_by(Resource.resourceCategoryId, Resource.nid)
-        .all()
     )
-    return resources
+    return list(session.scalars(resources).all())
 
 
-def retrieve_open_matched_resources_with_full_bib_obtained(
+def retrieve_open_matched_resources_with_full_bib(
     session: Session, libraryId: int, resourceCategoryId: int
 ) -> list[Resource]:
-    """
-    Retrieves resources that include MARC XML with full bib
+    """Retrieve resources that include MARC XML with full bib.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -472,23 +456,19 @@ def retrieve_open_matched_resources_with_full_bib_obtained(
 
     Returns:
         list of `Resource` instances
+
     """
-    resources = (
-        session.query(Resource)
-        .filter(
-            Resource.libraryId == libraryId,
-            Resource.resourceCategoryId == resourceCategoryId,
-            Resource.status == "open",
-            Resource.fullBib.isnot(None),
-        )
-        .all()
+    resources = select(Resource).where(
+        Resource.libraryId == libraryId,
+        Resource.resourceCategoryId == resourceCategoryId,
+        Resource.status == "open",
+        Resource.fullBib.isnot(None),
     )
-    return resources
+    return list(session.scalars(resources).all())
 
 
 def retrieve_processed_files(session: Session, libraryId: int) -> list[str]:
-    """
-    Retrieves file handles of all processed files for specific library.
+    """Retrieve file handles of all processed files for a given library.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -496,36 +476,34 @@ def retrieve_processed_files(session: Session, libraryId: int) -> list[str]:
 
     Returns:
         list of file handles
+
     """
-    instances = session.query(SourceFile.handle).filter_by(libraryId=libraryId).all()
-    return [instance[0] for instance in instances]
+    stmt = select(SourceFile.handle).filter_by(libraryId=libraryId)
+    return list(session.scalars(stmt).all())
 
 
 def retrieve_rotten_apples(session: Session) -> dict[int, list[str]]:
-    """
-    Retrieves OCLC codes of organizations that result should be excluded from
+    """Retrieve OCLC codes of organizations whose results should be excluded.
 
     Args:
         session:                `sqlalchemy.Session` instance
 
     Returns:
         dictionary of resource category ids and list of org codes
+
     """
-    results = (
-        session.query(RottenAppleResource.resourceCategoryId, RottenApple.code)
-        .join(RottenApple, RottenApple.nid == RottenAppleResource.rottenAppleId)
-        .all()
+    stmt = select(RottenAppleResource.resourceCategoryId, RottenApple.code).join(
+        RottenApple, RottenApple.nid == RottenAppleResource.rottenAppleId
     )
 
-    rotten_apples = dict()
+    results = session.execute(stmt).all()
+    rotten_apples: dict[int, list[str]] = {}
 
-    for r in results:
-        if r.resourceCategoryId in rotten_apples:
-            codes = rotten_apples[r.resourceCategoryId]
-            codes.append(r.code)
-            rotten_apples[r.resourceCategoryId] = codes
+    for cat_id, code in results:
+        if cat_id in rotten_apples:
+            rotten_apples[cat_id].append(code)
         else:
-            rotten_apples[r.resourceCategoryId] = [r.code]
+            rotten_apples[cat_id] = [code]
 
     return rotten_apples
 
@@ -533,9 +511,10 @@ def retrieve_rotten_apples(session: Session) -> dict[int, list[str]]:
 def set_resources_to_expired(
     session: Session, resourceCategoryId: int, age: int
 ) -> int:
-    """
-    Updates status from 'open' to 'expired' in resources with given category
-    and age in days since bib created in Sierra.
+    """Update status from 'open' to 'expired'.
+
+    Updates resources with given the resource category ID and age in days
+    since the bib was created in Sierra.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -544,22 +523,25 @@ def set_resources_to_expired(
 
     Returns:
         number of updated rows in the database
+
     """
-    rowcount = (
-        session.query(Resource)
-        .filter(
+    stmt = (
+        update(Resource)
+        .where(
             Resource.resourceCategoryId == resourceCategoryId,
             Resource.status == "open",
-            Resource.bibDate < datetime.now(timezone.utc).date() - timedelta(days=age),
+            Resource.bibDate < datetime.now(UTC).date() - timedelta(days=age),
         )
-        .update({"status": "expired"})
+        .values(status="expired")
     )
-    return rowcount
+    result = cast(CursorResult, session.execute(stmt))
+    return result.rowcount
 
 
-def update_resource(session, sierraId, libraryId, **kwargs) -> Resource:
-    """
-    Updates Resource record.
+def update_resource(
+    session: Session, sierraId: int, libraryId: int, **kwargs: Any
+) -> Resource:
+    """Update Resource record.
 
     Args:
         session:                `sqlalchemy.Session` instance
@@ -570,18 +552,12 @@ def update_resource(session, sierraId, libraryId, **kwargs) -> Resource:
     Returns:
         instance of updated record
 
-    Raises:
-        NoResultFound
     """
-    try:
-        instance = (
-            session.query(Resource)
-            .filter_by(sierraId=sierraId, libraryId=libraryId)
-            .one()
-        )
-    except NoResultFound:
-        raise
-    else:
-        for key, value in kwargs.items():
-            setattr(instance, key, value)
-        return instance
+    stmt = select(Resource).filter_by(sierraId=sierraId, libraryId=libraryId)
+
+    instance = session.scalars(stmt).one()
+
+    for key, value in kwargs.items():
+        setattr(instance, key, value)
+
+    return instance

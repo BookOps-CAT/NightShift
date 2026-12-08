@@ -1,17 +1,11 @@
-# -*- coding: utf-8 -*-
-from contextlib import nullcontext as does_not_raise
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm.session import Session
+from sqlalchemy import select
 from sqlalchemy.exc import DataError
-
-from ..conftest import MockSuccessfulHTTP200SessionResponse
+from sqlalchemy.orm.session import Session
 
 from nightshift.datastore import (
-    conf_db,
-    DataAccessLayer,
     Event,
     Library,
     OutputFile,
@@ -19,50 +13,36 @@ from nightshift.datastore import (
     ResourceCategory,
     RottenApple,
     RottenAppleResource,
-    session_scope,
     SourceFile,
     WorldcatQuery,
 )
 
 
-def test_conf_db(mock_db_env):
-    assert sorted(conf_db().keys()) == [
-        "POSTGRES_DB",
-        "POSTGRES_HOST",
-        "POSTGRES_PASSWORD",
-        "POSTGRES_PORT",
-        "POSTGRES_USER",
-    ]
+def test_DatabaseProvider(db_provider):
+    with db_provider.session_scope() as session:
+        assert isinstance(session, Session)
 
 
-def test_DataAccessLayer_connect(test_connection):
-    dal = DataAccessLayer()
-    dal.conn = test_connection
-    with does_not_raise():
-        dal.connect()
-
-
-def test_session_scope_success(test_connection, test_session):
-    with session_scope() as session:
+def test_session_scope_success(db_provider):
+    with db_provider.session_scope() as session:
         assert isinstance(session, Session)
         session.add(Library(nid=1, code="nyp"))
 
-    # assert record was committed
-    res = test_session.query(Library).filter_by(nid=1).one()
-    assert res.code == "nyp"
+        # assert record was committed
+        res = session.scalars(select(Library).filter_by(nid=1)).one()
+        assert res.code == "nyp"
 
 
-def test_session_scope_exception_rollback(test_connection, test_session):
-    with pytest.raises(DataError):
-        with session_scope() as session:
-            session.add(Library(nid=1, code="new york public"))
+def test_session_scope_exception_rollback(db_provider):
+    with pytest.raises(DataError), db_provider.session_scope() as session:
+        session.add(Library(nid=1, code="new york public"))
 
-    res = test_session.query(Library).filter_by(nid=1).one_or_none()
-    assert res is None
+        res = session.scalars(select(Library).filter_by(nid=1)).one_or_none()
+        assert res is None
 
 
 def test_Event_tbl_repr():
-    stamp = datetime.now(timezone.utc)
+    stamp = datetime.now(UTC)
     today = stamp.date()
     assert (
         str(
@@ -86,7 +66,7 @@ def test_Library_tbl_repr():
 
 
 def test_OutputFile_tbl_repr():
-    stamp = datetime.now(timezone.utc)
+    stamp = datetime.now(UTC)
     assert (
         str(OutputFile(nid=1, libraryId=2, handle="foo.mrc", timestamp=stamp))
         == f"<OutputFile(nid='1', libraryId='2', handle='foo.mrc', timestamp='{stamp}')>"
@@ -94,7 +74,7 @@ def test_OutputFile_tbl_repr():
 
 
 def test_Resource_tbl_repr():
-    stamp = datetime.now(timezone.utc)
+    stamp = datetime.now(UTC)
     bibDate = stamp.date()
     assert (
         str(
@@ -164,8 +144,7 @@ def test_RottenAppleResource_tbl_repr():
 def test_SourceFile_tbl_repr():
     stamp = datetime.now()
     assert str(SourceFile(nid=1, libraryId=2, handle="foo.mrc", timestamp=stamp)) == (
-        f"<SourceFile(nid='1', libraryId='2', handle='foo.mrc', "
-        f"timestamp='{stamp}')>"
+        f"<SourceFile(nid='1', libraryId='2', handle='foo.mrc', timestamp='{stamp}')>"
     )
 
 
@@ -174,39 +153,32 @@ def test_WorldcatQuery_tbl_repr():
     assert (
         str(
             WorldcatQuery(
-                nid=1,
-                resourceId=2,
-                match=False,
-                response=None,
-                timestamp=stamp,
+                nid=1, resourceId=2, match=False, response=None, timestamp=stamp
             )
         )
         == f"<WorldcatQuery(nid='1', resourceId='2', match='False', timestamp='{stamp}')>"
     )
 
 
-def test_WorldcatQuery_tbl_json_column(test_session, test_data_core):
-    test_session.add(
-        Resource(
-            nid=1,
-            sierraId=22222222,
-            libraryId=1,
-            resourceCategoryId=1,
-            bibDate=datetime.now().date(),
-            title="TEST",
-            sourceId=1,
+def test_WorldcatQuery_tbl_json_column(
+    db_provider, test_data_core, mock_worldcat_response
+):
+    with db_provider.session_scope() as session:
+        session.add(
+            Resource(
+                nid=1,
+                sierraId=22222222,
+                libraryId=1,
+                resourceCategoryId=1,
+                bibDate=datetime.now().date(),
+                title="TEST",
+                sourceId=1,
+            )
         )
-    )
-    test_session.commit()
+        session.commit()
 
-    resp_json = MockSuccessfulHTTP200SessionResponse().json()
-    test_session.add(WorldcatQuery(nid=1, resourceId=1, match=True, response=resp_json))
-    test_session.commit()
-    result = test_session.query(WorldcatQuery).filter_by(nid=1).first()
-    assert type(result.response) == dict
-
-
-def test_datastore_connection(test_connection):
-    with does_not_raise():
-        engine = create_engine(test_connection)
-        engine.connect()
+        resp_json = mock_worldcat_response.json()
+        session.add(WorldcatQuery(nid=1, resourceId=1, match=True, response=resp_json))
+        session.commit()
+        result = session.scalars(select(WorldcatQuery).filter_by(nid=1)).first()
+        assert isinstance(result.response, dict)

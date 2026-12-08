@@ -14,7 +14,7 @@ More info:
 [Sierra Scheduler configuration](https://github.com/BookOps-CAT/NightShift/blob/main/docs/sierra.md) | [WorldCat record matching](https://github.com/BookOps-CAT/NightShift/blob/main/docs/matching.md) | [Record manipulation](https://github.com/BookOps-CAT/NightShift/blob/main/docs/manipulating.md) | [Sierra loading instructions](https://github.com/BookOps-CAT/NightShift/blob/main/docs/loading.md) 
 
 ## Version
-> 0.6.0
+> 0.7.0
 
 ## Local Installation & Usage
 
@@ -61,6 +61,27 @@ If a good match in WorldCat has been found, the bot manipulates the downloaded f
 If for any reason the execution of the routine is interrupted (API error, etc.), the process can be restarted using `run [local, prod]` command again. The bot will pick up exactly where it left.
 
 ## Changelog
+[0.7.0] - 2026-12-8
+### Added
++ new dependencies:
+   + `psycopg[binary]`
+### Changed
++ reformatted pyproject.toml per PEP 621
++ updated marc record parsing and writing for new `bookops-marc` syntax
++ updated dependencies:
+   + `bookops-marc` 0.10.0 -> 0.12.2
+   + `SQLAlchemy` 1.4.40 -> 2.1.6
+   + `pymarc` 5.1.2 -> 5.4.0
+   + `bookops-worldcat` 1.0.0 -> 1.2.0
+   + `PyYAML` 6.0.1 -> 6.0.3
+   + `paramiko` 3.4.0 -> 5.1.0
++ refactored database interactions to use SQLAlchemy 2
++ simplified `Tasks` and `MaintenanceTasks`
+### Removed
++ `pytest-sftpserver` as a dependency as it hasn't been updated in 7 years   
+[0.6.1] - 2024-08-26
+### Fixed
+ + Unsupported-resource-type-warning-fix
 [0.6.0] - 2024-03-28
 ### Changed
 + updated dependencies:
@@ -134,3 +155,5 @@ If for any reason the execution of the routine is interrupted (API error, etc.),
 [0.4.0]: https://github.com/BookOps-CAT/NightShift/compare/0.3.0...0.4.0
 [0.5.0]: https://github.com/BookOps-CAT/NightShift/compare/0.4.0...0.5.0
 [0.6.0]: https://github.com/BookOps-CAT/NightShift/compare/0.5.0...0.6.0
+[0.6.1]: https://github.com/BookOps-CAT/NightShift/compare/0.6.0...0.6.1
+[0.7.0]: https://github.com/BookOps-CAT/NightShift/compare/0.6.1...0.7.0
