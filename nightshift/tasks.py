@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
 
-from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform
+from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform, SearchResponse
 from nightshift.comms.storage import Drive, get_credentials
 from nightshift.comms.worldcat import BriefBibResponse, Worldcat
 from nightshift.datastore import (
@@ -103,6 +103,26 @@ class Tasks:
         with self.db_provider.session_scope() as session:
             return retrieve_rotten_apples(session)
 
+    def _add_brief_bib_result_to_db(
+        self, resource: Resource, response: BriefBibResponse
+    ) -> None:
+        """Persist a single WorldCat brief bib search result."""
+        updates = {"oclcMatchNumber": response.oclc_number} if response.is_match else {}
+        status = "worldcat_hit" if response.is_match else "worldcat_miss"
+
+        with self.db_provider.session_scope() as session:
+            instance = update_resource(
+                session, resource.sierraId, resource.libraryId, **updates
+            )
+            instance.queries.append(
+                WorldcatQuery(
+                    resourceId=resource.nid,
+                    match=response.is_match,
+                    response=response.as_json,
+                )
+            )
+            add_event(session, resource, status=status)
+
     def _add_file_and_resources_to_db(
         self, handle: str, marc_target: io.BytesIO
     ) -> None:
@@ -120,27 +140,35 @@ class Tasks:
 
             logger.info(f"Ingested {count} records from the file '{handle}")
 
-    def _check_resources_sierra_state(self, resources: list[Resource]) -> None:
+    def _add_sierra_status_to_db(
+        self, resource: Resource, response: SearchResponse
+    ) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
+        with self.db_provider.session_scope() as session:
+            update_resource(
+                session,
+                resource.sierraId,
+                resource.libraryId,
+                suppressed=response.is_suppressed,
+                status=response.status,
+            )
+            if response.status in ("staff_enhanced", "staff_deleted"):
+                add_event(session, resource, response.status)
+
+    def _check_resources_sierra_state(
+        self, resources: list[Resource]
+    ) -> list[tuple[Resource, SearchResponse]]:
+        """Query Sierra for given resources and return status."""
         logger.info(
             f"Checking {self.library} Sierra status for {len(resources)} resources."
         )
+        out = []
 
         with self.sierra_platform_factory() as sierra_platform:
             for resource in resources:
                 response = sierra_platform.get_sierra_bib(resource.sierraId)
-                status = response.status
-
-                with self.db_provider.session_scope() as session:
-                    update_resource(
-                        session,
-                        resource.sierraId,
-                        resource.libraryId,
-                        suppressed=response.is_suppressed,
-                        status=status,
-                    )
-                    if status in ("staff_enhanced", "staff_deleted"):
-                        add_event(session, resource, status)
+                out.append((resource, response))
+        return out
 
     def _enhance_and_output_bibs(
         self, resource_category: str, resources: list[Resource]
@@ -195,11 +223,11 @@ class Tasks:
     def _get_worldcat_brief_bib_matches(
         self, resources: list[Resource]
     ) -> list[tuple[Resource, BriefBibResponse]]:
-        """Query Worldcat for given resources and persist responses in the database.
+        """Query Worldcat for given resources and return results.
 
         Args:
-            resources:                      list of `nightshift.datastore.Resource`
-                                            instances
+            resources:
+                list of `nightshift.datastore.Resource` instances
 
         """
         logger.info(
@@ -284,26 +312,6 @@ class Tasks:
             return (out_fh, enhanced)
         return (None, enhanced)
 
-    def _record_brief_bib_result(
-        self, resource: Resource, response: BriefBibResponse
-    ) -> None:
-        """Persist a single WorldCat brief bib search result."""
-        updates = {"oclcMatchNumber": response.oclc_number} if response.is_match else {}
-        status = "worldcat_hit" if response.is_match else "worldcat_miss"
-
-        with self.db_provider.session_scope() as session:
-            instance = update_resource(
-                session, resource.sierraId, resource.libraryId, **updates
-            )
-            instance.queries.append(
-                WorldcatQuery(
-                    resourceId=resource.nid,
-                    match=response.is_match,
-                    response=response.as_json,
-                )
-            )
-            add_event(session, resource, status=status)
-
     def _transfer_to_drive(self, resource_category: str, src_file: str) -> str:
         """Transfer local temporary MARC21 file to network drive.
 
@@ -380,7 +388,7 @@ class Tasks:
         if resources:
             matches = self._get_worldcat_brief_bib_matches(resources)
             for resource, response in matches:
-                self._record_brief_bib_result(resource, response)
+                self._add_brief_bib_result_to_db(resource, response)
             logger.info(
                 f"Obtaining Worldcat matches for {len(resources)} {self.library} "
                 "new resources completed."
@@ -389,7 +397,9 @@ class Tasks:
     def older_resources_check_sierra_status(self) -> None:
         """Check & update status of older resources if changed in Sierra."""
         for res_category, resources in self._iter_older_resources():
-            self._check_resources_sierra_state(resources)
+            statuses = self._check_resources_sierra_state(resources)
+            for resource, response in statuses:
+                self._add_sierra_status_to_db(resource, response)
             logger.info(
                 f"Checking Sierra status of {len(resources)} {self.library} "
                 f"{res_category} older resources completed."
@@ -401,7 +411,7 @@ class Tasks:
             # perform WorldCat searches for open older resources
             matches = self._get_worldcat_brief_bib_matches(resources)
             for resource, response in matches:
-                self._record_brief_bib_result(resource, response)
+                self._add_brief_bib_result_to_db(resource, response)
             logger.info(
                 f"Obtaining WorldCat matches for {len(resources)} "
                 f"{self.library} {res_category} older resources completed."
