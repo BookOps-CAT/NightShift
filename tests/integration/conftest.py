@@ -80,6 +80,9 @@ def mock_unprocessed_files_empty(monkeypatch, mock_drive, mock_transfer_to_drive
 
 @pytest.fixture
 def mock_worldcat_brief_bib_matches(monkeypatch):
+    def null_response(*args, **kwargs):
+        pass
+
     def _patch(*args):
         task_instance = args[0]
         resources = args[1]
@@ -89,8 +92,10 @@ def mock_worldcat_brief_bib_matches(monkeypatch):
                     session, res.sierraId, res.libraryId, oclcMatchNumber=str(n)
                 )
                 instance.queries.append(WorldcatQuery(resourceId=res.nid, match=True))
+        return [(i, WorldcatQuery(resourceId=i.nid, match=True)) for i in resources]
 
     monkeypatch.setattr(Tasks, "_get_worldcat_brief_bib_matches", _patch)
+    monkeypatch.setattr(Tasks, "_record_brief_bib_result", null_response)
 
 
 @pytest.fixture

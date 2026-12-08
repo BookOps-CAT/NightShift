@@ -103,6 +103,23 @@ class Tasks:
         with self.db_provider.session_scope() as session:
             return retrieve_rotten_apples(session)
 
+    def _add_file_and_resources_to_db(
+        self, handle: str, marc_target: io.BytesIO
+    ) -> None:
+        """Fetch, parse, and persist a single MARC file from SFTP to db."""
+        marc_reader = BibReader(marc_target, self.library, self.libraryId, self.res_cat)
+
+        with self.db_provider.session_scope() as session:
+            file_record = add_source_file(session, self.libraryId, handle)
+            logger.debug(f"Added SourceFile record for '{handle}': {file_record}")
+
+            count = 0
+            for count, resource in enumerate(marc_reader, start=1):
+                resource.sourceId = file_record.nid
+                add_resource(session, resource)
+
+            logger.info(f"Ingested {count} records from the file '{handle}")
+
     def _check_resources_sierra_state(self, resources: list[Resource]) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
         logger.info(
@@ -175,7 +192,9 @@ class Tasks:
         )
         return False
 
-    def _get_worldcat_brief_bib_matches(self, resources: list[Resource]) -> None:
+    def _get_worldcat_brief_bib_matches(
+        self, resources: list[Resource]
+    ) -> list[tuple[Resource, BriefBibResponse]]:
         """Query Worldcat for given resources and persist responses in the database.
 
         Args:
@@ -187,12 +206,14 @@ class Tasks:
             f"Searching Worldcat for brief records for {len(resources)} resources."
         )
 
+        out = []
         with Worldcat(self.library) as worldcat:
             results = worldcat.get_brief_bibs(
                 resources, rotten_apples=self.rotten_apples
             )
             for resource, response in results:
-                self._record_brief_bib_result(resource, response)
+                out.append((resource, response))
+        return out
 
     def _get_worldcat_full_bibs(self, resources: list[Resource]) -> None:
         """Retrieve full bib records from MetadataAPI and save responses to the db."""
@@ -207,36 +228,16 @@ class Tasks:
                         session, resource.sierraId, resource.libraryId, fullBib=response
                     )
 
-    def _ingest_single_file(self, handle: str, marc_target: io.BytesIO) -> None:
-        """Fetch, parse, and persist a single MARC file from SFTP."""
-        marc_reader = BibReader(marc_target, self.library, self.libraryId, self.res_cat)
-
-        with self.db_provider.session_scope() as session:
-            file_record = add_source_file(session, self.libraryId, handle)
-            logger.debug(f"Added SourceFile record for '{handle}': {file_record}")
-
-            count = 0
-            for count, resource in enumerate(marc_reader, start=1):
-                resource.sourceId = file_record.nid
-                add_resource(session, resource)
-
-            logger.info(f"Ingested {count} records from the file '{handle}")
-
-    def _isolate_unprocessed_files(self, drive: Drive) -> list[str]:
-        """Find unprocessed files on SFTP drive.
-
-        Compares db SourceFile record handles with handles retrieved from the drive.
-        """
-        remote_files = drive.list_src_directory()
+    def _isolate_unprocessed_files(
+        self, remote_files: list[str], proc_files: list[str]
+    ) -> list[str]:
+        """Compare unprocessed files on SFTP drive to processed files in db."""
         library_remote_files = [
             file for file in remote_files if self.library in file and "-pout" in file
         ]
         logger.debug(
             f"Found following remote files for {self.library}: {library_remote_files}."
         )
-
-        with self.db_provider.session_scope() as session:
-            proc_files = retrieve_processed_files(session, self.libraryId)
 
         return [f for f in library_remote_files if f not in proc_files]
 
@@ -359,13 +360,16 @@ class Tasks:
     def new_resources_add_to_db(self) -> None:
         """Import resources from newly added SFTP files to the database."""
         drive_creds = get_credentials()
+        with self.db_provider.session_scope() as session:
+            proc_files = retrieve_processed_files(session, self.libraryId)
         with Drive(*drive_creds) as drive:
-            unproc_files = self._isolate_unprocessed_files(drive)
+            drive_files = drive.list_src_directory()
+            unproc_files = self._isolate_unprocessed_files(drive_files, proc_files)
             logger.info(f"Found following unprocessed files: {unproc_files}.")
 
             for handle in unproc_files:
                 marc_target = drive.fetch_file(handle)
-                self._ingest_single_file(handle, marc_target)
+                self._add_file_and_resources_to_db(handle, marc_target)
         logger.info(f"New {self.library} remote files have been ingested.")
 
     def new_resources_check_worldcat(self) -> None:
@@ -374,7 +378,9 @@ class Tasks:
             resources = retrieve_new_resources(session, self.libraryId)
 
         if resources:
-            self._get_worldcat_brief_bib_matches(resources)
+            matches = self._get_worldcat_brief_bib_matches(resources)
+            for resource, response in matches:
+                self._record_brief_bib_result(resource, response)
             logger.info(
                 f"Obtaining Worldcat matches for {len(resources)} {self.library} "
                 "new resources completed."
@@ -393,7 +399,9 @@ class Tasks:
         """Search older resources again dropping enhanced or deleted resources."""
         for res_category, resources in self._iter_older_resources():
             # perform WorldCat searches for open older resources
-            self._get_worldcat_brief_bib_matches(resources)
+            matches = self._get_worldcat_brief_bib_matches(resources)
+            for resource, response in matches:
+                self._record_brief_bib_result(resource, response)
             logger.info(
                 f"Obtaining WorldCat matches for {len(resources)} "
                 f"{self.library} {res_category} older resources completed."
