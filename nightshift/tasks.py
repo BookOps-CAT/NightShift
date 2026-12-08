@@ -4,6 +4,7 @@ import logging
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import cached_property
 
 from nightshift.comms.sierra_search_platform import BplSolr, NypPlatform
 from nightshift.comms.storage import Drive, get_credentials
@@ -28,6 +29,11 @@ from nightshift.marc.marc_parser import BibReader
 from nightshift.marc.marc_writer import BibEnhancer
 
 logger = logging.getLogger("nightshift")
+
+SIERRA_SESSION_CALLABLES: dict[str, Callable[..., BplSolr | NypPlatform]] = {
+    "NYP": NypPlatform,
+    "BPL": BplSolr,
+}
 
 
 class Tasks:
@@ -56,12 +62,21 @@ class Tasks:
         self.db_provider = db_provider
         self.library = library
         self.libraryId = libraryId
-        self._res_cat = resource_categories
-        self._res_cat_idx = self._create_resource_category_idx()
-        self.rotten_apples: dict[int, list[str]] = {}
+        self.res_cat = resource_categories
+        try:
+            self.sierra_platform_factory = SIERRA_SESSION_CALLABLES[self.library]
+        except KeyError as exc:
+            logger.error(
+                f"Invalid library argument passed: '{self.library}'. "
+                f"Must be 'NYP' or 'BPL'."
+            )
+            raise ValueError(
+                "Invalid library argument. Must be 'NYP' or 'BPL'"
+            ) from exc
 
-    def _create_resource_category_idx(self) -> dict[int, ResCatById]:
-        """Create a dictionary of resource categories by their id."""
+    @cached_property
+    def res_cat_idx(self) -> dict[int, ResCatById]:
+        """A dictionary of resource categories by their id."""
         return {
             data.nid: ResCatById(
                 name,
@@ -71,48 +86,37 @@ class Tasks:
                 data.dstTags2Delete,
                 data.queryDays,
             )
-            for name, data in self._res_cat.items()
+            for name, data in self.res_cat.items()
         }
 
-    def _create_rotten_apples_idx(self) -> dict[int, list[str]]:
-        """Return dict of org codes whose records to exclude from WorldCat results."""
+    @cached_property
+    def rotten_apples(self) -> dict[int, list[str]]:
+        """Dict of org codes whose records to exclude from WorldCat results."""
         with self.db_provider.session_scope() as session:
             return retrieve_rotten_apples(session)
 
     def check_resources_sierra_state(self, resources: list[Resource]) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
-        sierra_platform_factory: Callable[..., BplSolr | NypPlatform]
-        if self.library == "NYP":
-            sierra_platform_factory = NypPlatform
-        elif self.library == "BPL":
-            sierra_platform_factory = BplSolr
-        else:
-            logger.error(
-                f"Invalid library argument passed: '{self.library}'. "
-                "Must be 'NYP' or 'BPL'."
-            )
-            raise ValueError("Invalid library argument. Must be 'NYP' or 'BPL'")
-
         logger.info(
             f"Checking {self.library} Sierra status for {len(resources)} resources."
         )
 
-        with sierra_platform_factory() as sierra_platform:
+        with self.sierra_platform_factory() as sierra_platform:
             for resource in resources:
                 response = sierra_platform.get_sierra_bib(resource.sierraId)
-                resource.suppressed = response.is_suppressed()
-                resource.status = response.get_status()
+                suppressed = response.is_suppressed()
+                status = response.get_status()
 
                 with self.db_provider.session_scope() as session:
                     update_resource(
                         session,
                         resource.sierraId,
                         resource.libraryId,
-                        suppressed=resource.suppressed,
-                        status=resource.status,
+                        suppressed=suppressed,
+                        status=status,
                     )
-                    if resource.status in ("staff_enhanced", "staff_deleted"):
-                        add_event(session, resource, status=resource.status)
+                    if status in ("staff_enhanced", "staff_deleted"):
+                        add_event(session, resource, status)
 
     def enhance_and_output_bibs(
         self, resource_category: str, resources: list[Resource]
@@ -145,12 +149,6 @@ class Tasks:
         """
         logger.info(
             f"Searching Worldcat for brief records for {len(resources)} resources."
-        )
-
-        self.rotten_apples = (
-            self._create_rotten_apples_idx()
-            if not self.rotten_apples
-            else self.rotten_apples
         )
 
         with Worldcat(self.library) as worldcat:
@@ -210,7 +208,7 @@ class Tasks:
             for handle in unproc_files:
                 marc_target = drive.fetch_file(handle)
                 marc_reader = BibReader(
-                    marc_target, self.library, self.libraryId, self._res_cat
+                    marc_target, self.library, self.libraryId, self.res_cat
                 )
 
                 with self.db_provider.session_scope() as session:
@@ -279,7 +277,7 @@ class Tasks:
 
         for resource in resources:
             logger.info(f"Enhancing {self.library} Sierra bib # b{resource.sierraId}a.")
-            be = BibEnhancer(resource, self.library, self._res_cat_idx)
+            be = BibEnhancer(resource, self.library, self.res_cat_idx)
             be.manipulate()
             if be.is_acceptable():
                 be.save2file(out_fh)

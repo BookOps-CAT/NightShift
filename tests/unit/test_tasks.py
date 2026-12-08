@@ -16,14 +16,14 @@ from nightshift.datastore import (
 from nightshift.tasks import Tasks
 
 
-def test_create_resource_category_idx(db_provider, stub_res_cat_by_name):
+def test_res_cat_idx(db_provider, stub_res_cat_by_name):
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    tasks._res_cat = {
+    tasks.res_cat = {
         "ebook": ResCatByName(
             9, "a", "b", ["999"], ["099", "199"], [(15, 30), (30, 60)]
         )
     }
-    res = tasks._create_resource_category_idx()
+    res = tasks.res_cat_idx
     assert isinstance(res, dict)
     assert len(res) == 1
     assert isinstance(res[9], ResCatById)
@@ -35,10 +35,9 @@ def test_create_resource_category_idx(db_provider, stub_res_cat_by_name):
     assert res[9].queryDays == [(15, 30), (30, 60)]
 
 
-def test_create_rotten_apples_idx(db_provider, test_data_core, stub_res_cat_by_name):
+def test_rotten_apples(db_provider, test_data_core, stub_res_cat_by_name):
     tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-    res = tasks._create_rotten_apples_idx()
-    assert res == {1: ["UKAHL", "UAH"], 2: ["UKAHL"], 3: ["UKAHL"]}
+    assert tasks.rotten_apples == {1: ["UKAHL", "UAH"], 2: ["UKAHL"], 3: ["UKAHL"]}
 
 
 def test_check_resources_sierra_state_nyp_platform(
