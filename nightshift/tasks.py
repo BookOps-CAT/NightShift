@@ -356,16 +356,7 @@ class Tasks:
                 )
                 add_event(session, resource, status="bot_enhanced")
 
-    def check_older_resources(self) -> None:
-        """Check & update status of older resources if changed in Sierra."""
-        for res_category, resources in self._iter_older_resources():
-            self._check_resources_sierra_state(resources)
-            logger.info(
-                f"Checking Sierra status of {len(resources)} {self.library} "
-                f"{res_category} older resources completed."
-            )
-
-    def ingest_new_files(self) -> None:
+    def new_resources_add_to_db(self) -> None:
         """Import resources from newly added SFTP files to the database."""
         drive_creds = get_credentials()
         with Drive(*drive_creds) as drive:
@@ -377,7 +368,7 @@ class Tasks:
                 self._ingest_single_file(handle, marc_target)
         logger.info(f"New {self.library} remote files have been ingested.")
 
-    def process_new_resources(self) -> None:
+    def new_resources_check_worldcat(self) -> None:
         """Search newly added resources."""
         with self.db_provider.session_scope() as session:
             resources = retrieve_new_resources(session, self.libraryId)
@@ -389,7 +380,16 @@ class Tasks:
                 "new resources completed."
             )
 
-    def process_older_resources(self) -> None:
+    def older_resources_check_sierra_status(self) -> None:
+        """Check & update status of older resources if changed in Sierra."""
+        for res_category, resources in self._iter_older_resources():
+            self._check_resources_sierra_state(resources)
+            logger.info(
+                f"Checking Sierra status of {len(resources)} {self.library} "
+                f"{res_category} older resources completed."
+            )
+
+    def older_resources_check_worldcat(self) -> None:
         """Search older resources again dropping enhanced or deleted resources."""
         for res_category, resources in self._iter_older_resources():
             # perform WorldCat searches for open older resources
@@ -399,7 +399,7 @@ class Tasks:
                 f"{self.library} {res_category} older resources completed."
             )
 
-    def download_full_bibs(self) -> None:
+    def all_resources_download_full_bibs(self) -> None:
         """Perform download of full records for matched resources."""
         with self.db_provider.session_scope() as session:
             resources = retrieve_open_matched_resources_without_full_bib(
@@ -412,7 +412,7 @@ class Tasks:
                 "full records from WorldCat completed."
             )
 
-    def export_enhanced_bibs(self) -> None:
+    def all_resources_export_enhanced_bibs(self) -> None:
         """Serialize as MARC21 and output to a file of enhanced bibs."""
         for res_category, res_cat_data in self.res_cat.items():
             with self.db_provider.session_scope() as session:
@@ -450,7 +450,7 @@ class MaintenanceTasks:
         self.res_cat_data = res_cat_data
         self.expiration_age = self.res_cat_data.queryDays[-1][1]
 
-    def clean_up_expired_resources(self) -> None:
+    def expired_resources_clean_up_db(self) -> None:
         """Retrieve expired resources and update database."""
         with self.db_provider.session_scope() as session:
             # record status change for statistical purposes in Event table
@@ -468,7 +468,7 @@ class MaintenanceTasks:
             f"Changed {tally} {self.res_category} resource(s) status to 'expired'."
         )
 
-    def delete_old_resources(self) -> None:
+    def expired_resources_delete(self) -> None:
         """Delete resources three months past expiration."""
         with self.db_provider.session_scope() as session:
             deletion_age = self.expiration_age + 90

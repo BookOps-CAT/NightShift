@@ -47,22 +47,22 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         tasks = Tasks(db_provider, library, lib_nid, res_cat)
 
         # ingest new resources
-        tasks.ingest_new_files()
+        tasks.new_resources_add_to_db()
 
         # search newly added resources
-        tasks.process_new_resources()
+        tasks.new_resources_check_worldcat()
 
         # check & update status of older resources if changed in Sierra
-        tasks.check_older_resources()
+        tasks.older_resources_check_sierra_status()
 
         # search older resources again dropping resources already enhanced or deleted
-        tasks.process_older_resources()
+        tasks.older_resources_check_worldcat()
 
         # perform download of full records for matched resources
-        tasks.download_full_bibs()
+        tasks.all_resources_download_full_bibs()
 
         # serialize as MARC21 and output to a file of enhanced bibs
-        tasks.export_enhanced_bibs()
+        tasks.all_resources_export_enhanced_bibs()
 
 
 def perform_db_maintenance(db_provider: DatabaseProvider) -> None:
@@ -72,5 +72,5 @@ def perform_db_maintenance(db_provider: DatabaseProvider) -> None:
 
     for res_category, res_cat_data in res_cat.items():
         tasks = MaintenanceTasks(db_provider, res_category, res_cat_data)
-        tasks.clean_up_expired_resources()
-        tasks.delete_old_resources()
+        tasks.expired_resources_clean_up_db()
+        tasks.expired_resources_delete()

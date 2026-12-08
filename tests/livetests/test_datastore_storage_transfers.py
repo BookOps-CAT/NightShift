@@ -103,10 +103,12 @@ def test_isolate_unprocessed_files(
 
 
 @pytest.mark.livetest
-def test_ingest_new_files(caplog, test_data_rich, stub_res_cat_by_name, db_provider):
+def test_new_resources_add_to_db(
+    caplog, test_data_rich, stub_res_cat_by_name, db_provider
+):
     with db_provider.session_scope() as db_session:
         tasks = Tasks(db_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.ingest_new_files()
+        tasks.new_resources_add_to_db()
 
         assert (
             "Found following unprocessed files: ['NYPeres210701-pout.mrc', 'NYP-eres-pout.20220811020001']."
@@ -134,12 +136,12 @@ def test_ingest_new_files(caplog, test_data_rich, stub_res_cat_by_name, db_provi
 
 
 @pytest.mark.livetest
-def test_ingest_new_files_empty_file(
+def test_new_resources_add_to_db_empty_file(
     caplog, env_var, test_data_rich, stub_res_cat_by_name, db_provider
 ):
     with db_provider.session_scope() as db_session:
         tasks = Tasks(db_session, "NYP", 1, stub_res_cat_by_name)
-        tasks.ingest_new_files()
+        tasks.new_resources_add_to_db()
         assert (
             "Found following unprocessed files: ['NYPeres210701-pout.mrc', 'NYP-eres-pout.20220811020001']."
             in caplog.text

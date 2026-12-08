@@ -26,34 +26,34 @@ class TestTasks:
             in caplog.text
         )
 
-    def test_ingest_new_files(
+    def test_new_resources_add_to_db(
         self, db_provider, mock_task_manager, stub_res_cat_by_name, caplog
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.ingest_new_files()
+        tasks.new_resources_add_to_db()
         assert "Found following unprocessed files: ['NYP-bar-pout']." in caplog.text
 
-    def test_process_new_resources(
+    def test_new_resources_check_worldcat(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.process_new_resources()
+        tasks.new_resources_check_worldcat()
         assert (
             "Obtaining Worldcat matches for 1 NYP new resources completed."
             in caplog.text
         )
 
-    def test_check_older_resources_sierra_state(
+    def test_older_resources_check_sierra_status_sierra_state(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.check_older_resources()
+        tasks.older_resources_check_sierra_status()
         assert (
             "Checking Sierra status of 1 NYP ebook older resources completed."
             in caplog.text
         )
 
-    def test_check_older_resources_sierra_state_open(
+    def test_older_resources_check_sierra_status_sierra_state_open(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch, caplog
     ):
         def mock_get_status(*args, **kwargs):
@@ -61,34 +61,34 @@ class TestTasks:
 
         monkeypatch.setattr(SearchResponse, "status", mock_get_status)
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.check_older_resources()
+        tasks.older_resources_check_sierra_status()
         assert (
             "Checking Sierra status of 1 NYP ebook older resources completed."
             in caplog.text
         )
 
-    def test_process_older_resources(
+    def test_older_resources_check_worldcat(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.process_older_resources()
+        tasks.older_resources_check_worldcat()
         assert (
             "Obtaining WorldCat matches for 1 NYP ebook older resources completed."
             in caplog.text
         )
 
-    def test_download_full_bibs(
+    def test_all_resources_download_full_bibs(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.download_full_bibs()
+        tasks.all_resources_download_full_bibs()
         assert "Downloading 1 NYP full records from WorldCat completed." in caplog.text
 
-    def test_export_enhanced_bibs(
+    def test_all_resources_export_enhanced_bibs(
         self, caplog, mock_task_manager, db_provider, stub_res_cat_by_name
     ):
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.export_enhanced_bibs()
+        tasks.all_resources_export_enhanced_bibs()
 
         assert "NYP b11111111a has been output to 'temp.mrc'." in caplog.text
         assert (
@@ -98,7 +98,7 @@ class TestTasks:
         assert "Updating 1 resources status to 'bot_enhanced'." in caplog.text
         assert "Enhancement and serialization of NYP ebook complete." in caplog.text
 
-    def test_export_enhanced_bibs_no_new_file(
+    def test_all_resources_export_enhanced_bibs_no_new_file(
         self, caplog, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch
     ):
         def mock_manipulate_bibs(*args, **kwargs):
@@ -109,13 +109,13 @@ class TestTasks:
         )
 
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.export_enhanced_bibs()
+        tasks.all_resources_export_enhanced_bibs()
         assert "No source file to output to SFTP." in caplog.text
         assert (
             "Enhancement and serialization of NYP ebooks complete." not in caplog.text
         )
 
-    def test_export_enhanced_bibs_enhancement_failed(
+    def test_all_resources_export_enhanced_bibs_enhancement_failed(
         self, caplog, db_provider, stub_res_cat_by_name, mock_task_manager, monkeypatch
     ):
         def mock_is_acceptable(*args, **kwargs):
@@ -124,7 +124,7 @@ class TestTasks:
         monkeypatch.setattr(BibEnhancer, "is_acceptable", mock_is_acceptable)
 
         tasks = Tasks(db_provider, "NYP", 1, stub_res_cat_by_name)
-        tasks.export_enhanced_bibs()
+        tasks.all_resources_export_enhanced_bibs()
         assert "Enhancing NYP Sierra bib # b11111111a." in caplog.text
         assert "NYP b11111111a has been output to 'temp.mrc'." not in caplog.text
         assert "NYP b11111111a enhancement incomplete. Skipping." in caplog.text
@@ -139,7 +139,7 @@ class TestMaintenanceTasks:
         )
         assert tasks.expiration_age == 180
 
-    def test_clean_up_expired_resources(
+    def test_expired_resources_clean_up_db(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = MaintenanceTasks(
@@ -147,10 +147,10 @@ class TestMaintenanceTasks:
             res_category="ebook",
             res_cat_data=stub_res_cat_by_name["ebook"],
         )
-        tasks.clean_up_expired_resources()
+        tasks.expired_resources_clean_up_db()
         assert "Changed 1 ebook resource(s) status to 'expired'." in caplog.text
 
-    def test_delete_old_resources(
+    def test_expired_resources_delete(
         self, db_provider, stub_res_cat_by_name, mock_task_manager, caplog
     ):
         tasks = MaintenanceTasks(
@@ -158,7 +158,7 @@ class TestMaintenanceTasks:
             res_category="ebook",
             res_cat_data=stub_res_cat_by_name["ebook"],
         )
-        tasks.delete_old_resources()
+        tasks.expired_resources_delete()
         assert (
             "Deleted 1 ebook resource(s) older than 270 days from the database."
             in caplog.text
