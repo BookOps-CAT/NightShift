@@ -6,7 +6,6 @@ from nightshift.datastore import DatabaseProvider
 from nightshift.datastore_transactions import (
     library_by_id,
     resource_category_by_name,
-    retrieve_new_resources,
     retrieve_open_matched_resources_with_full_bib,
     retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
@@ -55,18 +54,9 @@ def process_resources(db_provider: DatabaseProvider) -> None:
 
         # ingest new resources
         tasks.ingest_new_files()
-        logger.info(f"New {library} remote files have been ingested.")
 
         # search newly added resources
-        with db_provider.session_scope() as session:
-            resources = retrieve_new_resources(session, lib_nid)
-
-        if resources:
-            tasks.get_worldcat_brief_bib_matches(resources)
-            logger.info(
-                f"Obtaining Worldcat matches for {len(resources)} {library} "
-                "new resources completed."
-            )
+        tasks.process_new_resources()
 
         # check & update status of older resources if changed in Sierra
         for res_category, res_cat_data in res_cat.items():

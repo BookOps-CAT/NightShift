@@ -1,5 +1,6 @@
 """Manages tasks performed by NightShift application."""
 
+import io
 import logging
 import os
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from nightshift.datastore_transactions import (
     add_source_file,
     delete_resources,
     retrieve_expired_resources,
+    retrieve_new_resources,
     retrieve_processed_files,
     retrieve_rotten_apples,
     set_resources_to_expired,
@@ -97,6 +99,21 @@ class Tasks:
         """Dict of org codes whose records to exclude from WorldCat results."""
         with self.db_provider.session_scope() as session:
             return retrieve_rotten_apples(session)
+
+    def _ingest_single_file(self, handle: str, marc_target: io.BytesIO) -> None:
+        """Fetch, parse, and persist a single MARC file from SFTP."""
+        marc_reader = BibReader(marc_target, self.library, self.libraryId, self.res_cat)
+
+        with self.db_provider.session_scope() as session:
+            file_record = add_source_file(session, self.libraryId, handle)
+            logger.debug(f"Added SourceFile record for '{handle}': {file_record}")
+
+            count = 0
+            for count, resource in enumerate(marc_reader, start=1):
+                resource.sourceId = file_record.nid
+                add_resource(session, resource)
+
+            logger.info(f"Ingested {count} records from the file '{handle}")
 
     def check_resources_sierra_state(self, resources: list[Resource]) -> None:
         """Update status of records in DB based on Sierra status/suppression."""
@@ -209,23 +226,20 @@ class Tasks:
 
             for handle in unproc_files:
                 marc_target = drive.fetch_file(handle)
-                marc_reader = BibReader(
-                    marc_target, self.library, self.libraryId, self.res_cat
-                )
+                self._ingest_single_file(handle, marc_target)
+        logger.info(f"New {self.library} remote files have been ingested.")
 
-                with self.db_provider.session_scope() as session:
-                    file_record = add_source_file(session, self.libraryId, handle)
-                    logger.debug(
-                        f"Added SourceFile record for '{handle}': {file_record}"
-                    )
+    def process_new_resources(self) -> None:
+        """Search newly added resources."""
+        with self.db_provider.session_scope() as session:
+            resources = retrieve_new_resources(session, self.libraryId)
 
-                    n = 0
-                    for resource in marc_reader:
-                        n += 1
-                        resource.sourceId = file_record.nid
-                        add_resource(session, resource)
-
-                    logger.info(f"Ingested {n} records from the file '{handle}'.")
+        if resources:
+            self.get_worldcat_brief_bib_matches(resources)
+            logger.info(
+                f"Obtaining Worldcat matches for {len(resources)} {self.library} "
+                "new resources completed."
+            )
 
     def isolate_unprocessed_files(self, drive: Drive) -> list[str]:
         """Find unprocessed files on SFTP drive.
