@@ -7,7 +7,6 @@ from nightshift.datastore_transactions import (
     library_by_id,
     resource_category_by_name,
     retrieve_open_matched_resources_with_full_bib,
-    retrieve_open_matched_resources_without_full_bib,
 )
 from nightshift.tasks import MaintenanceTasks, Tasks
 
@@ -64,16 +63,7 @@ def process_resources(db_provider: DatabaseProvider) -> None:
         tasks.process_older_resources()
 
         # perform download of full records for matched resources
-        with db_provider.session_scope() as session:
-            resources = retrieve_open_matched_resources_without_full_bib(
-                session, lib_nid
-            )
-        if resources:
-            tasks.get_worldcat_full_bibs(resources)
-            logger.info(
-                f"Downloading {len(resources)} {library} "
-                "full records from WorldCat completed."
-            )
+        tasks.download_full_bibs()
 
         # serialize as MARC21 and output to a file of enhanced bibs
         for res_category, res_cat_data in res_cat.items():

@@ -25,6 +25,7 @@ from nightshift.datastore_transactions import (
     delete_resources,
     retrieve_expired_resources,
     retrieve_new_resources,
+    retrieve_open_matched_resources_without_full_bib,
     retrieve_open_older_resources,
     retrieve_processed_files,
     retrieve_rotten_apples,
@@ -270,6 +271,19 @@ class Tasks:
             logger.info(
                 f"Obtaining WorldCat matches for {len(resources)} "
                 f"{self.library} {res_category} older resources completed."
+            )
+
+    def download_full_bibs(self) -> None:
+        """Perform download of full records for matched resources."""
+        with self.db_provider.session_scope() as session:
+            resources = retrieve_open_matched_resources_without_full_bib(
+                session, self.libraryId
+            )
+        if resources:
+            self.get_worldcat_full_bibs(resources)
+            logger.info(
+                f"Downloading {len(resources)} {self.library} "
+                "full records from WorldCat completed."
             )
 
     def isolate_unprocessed_files(self, drive: Drive) -> list[str]:
